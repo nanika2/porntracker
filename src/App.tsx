@@ -1,0 +1,697 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity, BarChart3, BookOpen, Camera, Clapperboard, Film, LogOut, Plus, Search,
+  ShieldCheck, Star, Trash2, Users, X, Download, Menu, LockKeyhole, Upload
+} from "lucide-react";
+import type { User } from "@supabase/supabase-js";
+import { isSupabaseConfigured, requireSupabase, supabase } from "./supabase";
+import {
+  createItem, createSceneWithImportedMetadata, deleteScreenshot, exportUserData, getScreenshotImage,
+  listPerformers, listRatings, listScenes, listScreenshots, listSessions, listStudios,
+  importUserData, MAX_SCREENSHOT_BYTES, removeItem, uploadScreenshot
+} from "./services";
+import type {
+  Performer, Studio, Scene, Session, Rating, Screenshot, ImportedSceneMetadata
+} from "./types";
+
+type Tab = "overview" | "scenes" | "performers" | "studios" | "journal" | "screenshots" | "analytics";
+const blankScene = { title: "", sourceUrl: "", releaseDate: "", durationSeconds: "", studioId: "", performerIds: [] as string[], genreTags: "", notes: "" };
+const blankPerformer = { name: "", aliases: "", profileUrl: "", notes: "" };
+const blankStudio = { name: "", website: "" };
+const Analytics = lazy(() => import("./Analytics"));
+
+function siteSearchUrl(domain: string, query: string) {
+  return `https://www.google.com/search?q=${encodeURIComponent(`site:${domain} ${query.trim()}`)}`;
+}
+
+function pastedLines(value: string) {
+  return value.slice(0, 50000)
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .split(/\r?\n/)
+    .map(line => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function pastedField(lines: string[], labels: string): string {
+  const pattern = new RegExp(`^(?:${labels})\\s*[:\\-–]\\s*(.+)$`, "i");
+  const alternatives = labels.split("|").map(label => label.toLowerCase());
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(pattern);
+    if (match?.[1]) return match[1].trim();
+    if (alternatives.includes(lines[index].replace(/[:：]$/, "").toLowerCase())) {
+      return lines[index + 1] || "";
+    }
+  }
+  return "";
+}
+
+function pastedDate(value: string): string {
+  const iso = value.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1];
+  if (iso) {
+    const date = new Date(`${iso}T00:00:00.000Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : "";
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? "" : new Date(parsed).toISOString().slice(0, 10);
+}
+
+function pastedDuration(value: string): number | null {
+  const clock = value.match(/(?:^|\D)(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\D|$)/);
+  let seconds = 0;
+  if (clock) {
+    seconds = Number(clock[1] || 0) * 3600 + Number(clock[2]) * 60 + Number(clock[3]);
+  } else {
+    const hours = Number(value.match(/(\d+(?:\.\d+)?)\s*h(?:ours?)?/i)?.[1] || 0);
+    const minutes = Number(value.match(/(\d+(?:\.\d+)?)\s*m(?:in(?:utes?)?)?/i)?.[1] || 0);
+    const secs = Number(value.match(/(\d+(?:\.\d+)?)\s*s(?:ec(?:onds?)?)?/i)?.[1] || 0);
+    seconds = hours * 3600 + minutes * 60 + secs;
+  }
+  return seconds > 0 && seconds <= 86400 ? Math.round(seconds) : null;
+}
+
+function pastedUrl(lines: string[]): string {
+  for (const match of lines.join(" ").matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    const candidate = match[0].replace(/[),.;]+$/, "");
+    try {
+      const url = new URL(candidate);
+      if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) return url.href;
+    } catch {
+      continue;
+    }
+  }
+  return "";
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [tab, setTab] = useState<Tab>("analytics");
+  const [scenes, setScenes] = useState<Scene[]>([]);
+  const [performers, setPerformers] = useState<Performer[]>([]);
+  const [studios, setStudios] = useState<Studio[]>([]);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [ratings, setRatings] = useState<Rating[]>([]);
+  const [screenshots, setScreenshots] = useState<Screenshot[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [queryText, setQueryText] = useState("");
+  const [showAdd, setShowAdd] = useState(false);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authNotice, setAuthNotice] = useState("");
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthReady(true);
+      return;
+    }
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      setAuthReady(true);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  async function refresh() {
+    if (!user) return;
+    setLoading(true); setError("");
+    try {
+      const [s, p, st, se, r, im] = await Promise.all([
+        listScenes(), listPerformers(), listStudios(), listSessions(), listRatings(), listScreenshots()
+      ]);
+      setScenes(s); setPerformers(p); setStudios(st); setSessions(se); setRatings(r); setScreenshots(im);
+    } catch (e) { setError(message(e)); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { if (user) void refresh(); }, [user]);
+
+  async function act(fn: () => Promise<unknown>) {
+    setError("");
+    try { await fn(); await refresh(); setShowAdd(false); }
+    catch (e) { setError(message(e)); }
+  }
+  async function submitAuth(e: React.FormEvent) {
+    e.preventDefault(); setError("");
+    try {
+      const client = requireSupabase();
+      if (authMode === "register") {
+        const { data, error: authError } = await client.auth.signUp({ email: email.trim(), password });
+        if (authError) throw authError;
+        if (!data.session) setAuthNotice("Account created. Check your email to confirm it before signing in.");
+      } else {
+        const { error: authError } = await client.auth.signInWithPassword({ email: email.trim(), password });
+        if (authError) throw authError;
+      }
+    } catch (e) { setError(message(e)); }
+  }
+  async function signOutUser() {
+    setError("");
+    try {
+      const { error: authError } = await requireSupabase().auth.signOut();
+      if (authError) throw authError;
+    } catch (e) { setError(message(e)); }
+  }
+  async function importExportFile(file: File | null) {
+    if (!file) return;
+    try {
+      const confirmed = window.confirm(
+        "This export may contain private journal data and screenshot images. Continuing uploads its records and any included JPEGs to your Supabase project. Continue?"
+      );
+      if (!confirmed) return;
+      setError("");
+      const exported = JSON.parse(await file.text()) as unknown;
+      const counts = await importUserData(exported);
+      await refresh();
+      const imported = Object.values(counts).reduce((total, item) => total + item.imported, 0);
+      const skipped = Object.values(counts).reduce((total, item) => total + item.skipped, 0);
+      window.alert(`Import finished: ${imported} records imported; ${skipped} existing records skipped.`);
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+  async function downloadExport() {
+    setError("");
+    try {
+      const data = await exportUserData();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob); const a = document.createElement("a");
+      a.href = url; a.download = "afterlog-export.json"; a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+
+  const filteredScenes = useMemo(() => scenes.filter(s => {
+    const q = queryText.toLowerCase();
+    const performerNames = s.performerIds.map(id => performers.find(p => p.id === id)?.name || "").join(" ");
+    return `${s.title} ${s.genreTags} ${performerNames}`.toLowerCase().includes(q);
+  }), [scenes, performers, queryText]);
+
+  if (!authReady) return <div className="center-screen"><div className="loader" />Loading Afterlog</div>;
+  if (!user) return <AuthScreen email={email} setEmail={setEmail} password={password} setPassword={setPassword}
+    mode={authMode} setMode={mode => { setAuthMode(mode); setAuthNotice(""); }} submit={submitAuth}
+    error={error || (!isSupabaseConfigured ? "Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to connect this app to Supabase." : "")}
+    notice={authNotice} />;
+
+  const nav: { id: Tab; label: string; icon: any }[] = [
+    { id: "overview", label: "Overview", icon: BarChart3 }, { id: "scenes", label: "Scenes", icon: Film },
+    { id: "performers", label: "Performers", icon: Users }, { id: "studios", label: "Studios", icon: Clapperboard },
+    { id: "journal", label: "Journal", icon: Activity }, { id: "screenshots", label: "Screenshots", icon: Camera },
+    { id: "analytics", label: "Analytics", icon: Star }
+  ];
+
+  return <div className="app-shell">
+    <aside className={`sidebar ${mobileNav ? "open" : ""}`}>
+      <div className="brand"><span className="brand-mark">A</span><span>AFTERLOG</span></div>
+      <div className="workspace-label">PRIVATE WORKSPACE</div>
+      <nav>{nav.map(n => <button key={n.id} className={tab === n.id ? "nav-item active" : "nav-item"} onClick={() => { setTab(n.id); setMobileNav(false); }}>
+        <n.icon size={17} /><span>{n.label}</span>
+      </button>)}</nav>
+      <div className="sidebar-bottom"><div className="privacy-note"><ShieldCheck size={16}/><span>Your records are scoped to your account.</span></div>
+        <button className="nav-item" onClick={downloadExport}><Download size={17}/>Export data</button>
+        <button className="nav-item" onClick={() => document.getElementById("afterlog-import-file")?.click()}><Upload size={17}/>Import Firebase export</button>
+        <input id="afterlog-import-file" type="file" accept="application/json,.json" hidden
+          onChange={event => {
+            void importExportFile(event.target.files?.[0] || null);
+            event.currentTarget.value = "";
+          }} />
+        <button className="nav-item" onClick={() => void signOutUser()}><LogOut size={17}/>Sign out</button>
+        <div className="user-chip"><div className="avatar">{(user.email || "U")[0].toUpperCase()}</div><span>{user.email}</span></div>
+      </div>
+    </aside>
+    <main className="main">
+      <header className="topbar"><button className="mobile-menu icon-btn" onClick={() => setMobileNav(!mobileNav)}><Menu/></button>
+        <div><div className="eyebrow">PERSONAL ARCHIVE</div><h1>{nav.find(n => n.id === tab)?.label}</h1></div>
+        <div className="top-actions"><span className="secure-pill"><LockKeyhole size={13}/> PRIVATE</span><button className="primary" onClick={() => setShowAdd(true)}><Plus size={16}/> Add new</button></div>
+      </header>
+      {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={16}/></button></div>}
+      {loading && <div className="loading-line" />}
+      {tab === "overview" && <Overview scenes={scenes} performers={performers} sessions={sessions} ratings={ratings} screenshots={screenshots} setTab={setTab}/>}
+      {tab === "scenes" && <section><div className="section-head"><div><h2>Scene library</h2><p>Catalogue scenes and connect performers.</p></div><div className="searchbox"><Search size={16}/><input value={queryText} onChange={e => setQueryText(e.target.value)} placeholder="Search titles, tags, performers"/></div></div>
+        <div className="scene-grid">{filteredScenes.map(s => <SceneCard key={s.id} scene={s} performers={performers} studios={studios} ratings={ratings} onDelete={() => act(() => removeItem("scenes", s.id))} onRate={(v, notes) => act(() => createItem("ratings", { sceneId: s.id, overall: v, performance: null, production: null, notes }))}/>)}
+        {!filteredScenes.length && <Empty title="No scenes yet" body="Add a scene to start building your catalogue."/>}</div></section>}
+      {tab === "performers" && (
+        <section>
+          <div className="section-head">
+            <div><h2>Performers</h2><p>Manually maintain verified performer records.</p></div>
+          </div>
+          <div className="entity-grid">
+            {performers.map(p => (
+              <article className="entity-card" key={p.id}>
+                <div className="entity-icon"><Users /></div>
+                <div className="entity-content">
+                  <h3>{p.name}</h3>
+                  <p>{p.aliases || "No aliases recorded"}</p>
+                  <small>{scenes.filter(s => s.performerIds.includes(p.id)).length} linked scenes</small>
+                  {p.profileUrl && (
+                    <a href={p.profileUrl} target="_blank" rel="noreferrer">Public profile ↗</a>
+                  )}
+                </div>
+                <button
+                  className="icon-btn danger-icon"
+                  title="Delete"
+                  onClick={() => act(() => removeItem("performers", p.id))}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </article>
+            ))}
+            {!performers.length && (
+              <Empty title="No performers" body="Add performer records from the Add new menu." />
+            )}
+          </div>
+        </section>
+      )}
+      {tab === "studios" && (
+        <section>
+          <div className="section-head">
+            <div><h2>Studios</h2><p>Production labels and sources.</p></div>
+          </div>
+          <div className="entity-grid">
+            {studios.map(s => (
+              <article className="entity-card" key={s.id}>
+                <div className="entity-icon"><Clapperboard /></div>
+                <div className="entity-content">
+                  <h3>{s.name}</h3>
+                  <p>{s.website || "No website recorded"}</p>
+                  <small>{scenes.filter(x => x.studioId === s.id).length} scenes</small>
+                </div>
+                <button
+                  className="icon-btn danger-icon"
+                  onClick={() => act(() => removeItem("studios", s.id))}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </article>
+            ))}
+            {!studios.length && (
+              <Empty title="No studios" body="Add a studio from the Add new menu." />
+            )}
+          </div>
+        </section>
+      )}
+      {tab === "journal" && <Journal sessions={sessions} scenes={scenes} onDelete={(id: string) => act(() => removeItem("sessions", id))}/>}
+      {tab === "screenshots" && <ScreenshotInbox screenshots={screenshots} scenes={scenes}
+        onUpload={async (file: File, sceneId: string) => { await uploadScreenshot(file, sceneId); await refresh(); }}
+        onDelete={(item: Screenshot) => void act(() => deleteScreenshot(item))}/>}
+      {tab === "analytics" && <Suspense fallback={<div className="surface">Loading analytics…</div>}>
+        <Analytics sessions={sessions} ratings={ratings} scenes={scenes} performers={performers} studios={studios}/>
+      </Suspense>}
+    </main>
+    {showAdd && <AddModal onClose={() => setShowAdd(false)} tab={tab} scenes={scenes} performers={performers} studios={studios}
+      onScene={(data: typeof blankScene, metadata: ImportedSceneMetadata | null) => act(() => createSceneWithImportedMetadata({
+        ...data,
+        durationSeconds: data.durationSeconds ? Number(data.durationSeconds) : null
+      }, metadata))}
+      onPerformer={(data: typeof blankPerformer) => act(() => createItem("performers", data))}
+      onStudio={(data: typeof blankStudio) => act(() => createItem("studios", data))}
+      onSession={(data: { sceneId: string; durationMinutes: string; masturbated: boolean; ejaculated: boolean; satisfaction: string; intentionality: string; notes: string }) => act(() => createItem("sessions", { ...data, durationMinutes: data.durationMinutes ? Number(data.durationMinutes) : null, satisfaction: data.satisfaction ? Number(data.satisfaction) : null, intentionality: data.intentionality ? Number(data.intentionality) : null, viewedAt: new Date().toISOString() }))}/>}
+  </div>;
+}
+
+function message(e: unknown) {
+  if (e && typeof e === "object" && "message" in e) return String((e as {message: unknown}).message);
+  return "Something went wrong. Check your connection and Supabase configuration.";
+}
+
+function AuthScreen({
+  email, setEmail, password, setPassword, mode, setMode, submit, error, notice
+}: {
+  email: string;
+  setEmail: (value: string) => void;
+  password: string;
+  setPassword: (value: string) => void;
+  mode: "login" | "register";
+  setMode: (value: "login" | "register") => void;
+  submit: (event: React.FormEvent<HTMLFormElement>) => void;
+  error: string;
+  notice: string;
+}) {
+  return <div className="auth-screen"><div className="auth-card"><div className="brand centered"><span className="brand-mark">A</span><span>AFTERLOG</span></div><p className="eyebrow centered-text">PRIVATE PERSONAL ARCHIVE</p><h1>{mode === "login" ? "Welcome back." : "Create your workspace."}</h1><p className="muted">A private place to catalogue media and reflect on your habits.</p>
+    <form onSubmit={submit}><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="email"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8} autoComplete={mode === "login" ? "current-password" : "new-password"}/></label>{error && <p className="error-text">{error}</p>}{notice && <p className="helper">{notice}</p>}<button className="primary full">{mode === "login" ? "Sign in" : "Create account"}</button></form>
+    <p className="auth-switch">{mode === "login" ? "New here?" : "Already registered?"} <button onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in"}</button></p><div className="auth-foot"><ShieldCheck size={15}/> Account-scoped database rules</div></div></div>;
+}
+
+function Overview({ scenes, performers, sessions, ratings, screenshots, setTab }: any) {
+  const count = sessions.length;
+  const mast = sessions.filter((s: Session) => s.masturbated).length;
+  const avg = sessions.filter((s: Session) => s.satisfaction).reduce((a: number, s: Session) => a + (s.satisfaction || 0), 0) / (sessions.filter((s: Session) => s.satisfaction).length || 1);
+  const recent = sessions.slice(0, 5);
+  return <section><div className="welcome-row"><div><h2>Your archive, at a glance.</h2><p>Track what you choose to record. No streaks, scores or pressure.</p></div><div className="welcome-mark"><BookOpen size={30}/></div></div>
+    <div className="stat-grid"><Stat icon={Film} label="Scenes catalogued" value={scenes.length}/><Stat icon={Users} label="Performers" value={performers.length}/><Stat icon={Activity} label="Sessions logged" value={count}/><Stat icon={Camera} label="Screenshots" value={screenshots.length}/></div>
+    <div className="content-grid"><div className="surface"><div className="surface-head"><h3>Recent sessions</h3><button className="text-button" onClick={() => setTab("journal")}>View journal ↗</button></div>{recent.length ? recent.map((s: Session) => <div className="recent-row" key={s.id}><div className="recent-icon"><Activity size={17}/></div><div className="recent-main"><b>{s.sceneId ? scenes.find((x: Scene) => x.id === s.sceneId)?.title || "Deleted scene" : "Unlinked session"}</b><small>{new Date(s.viewedAt).toLocaleString()}</small></div><span className="subtle-tag">{s.masturbated ? "Masturbation logged" : "Viewing logged"}</span></div>) : <Empty title="Nothing logged yet" body="Your first journal entry will appear here."/>}</div>
+      <div className="surface"><div className="surface-head"><h3>Personal snapshot</h3><Star size={17}/></div><div className="snapshot"><span>Sessions marked masturbation</span><strong>{mast}</strong></div><div className="snapshot"><span>Average satisfaction</span><strong>{sessions.some((s: Session) => s.satisfaction) ? avg.toFixed(1) + "/10" : "—"}</strong></div><div className="snapshot"><span>Ratings submitted</span><strong>{ratings.length}</strong></div><p className="helper">These are descriptive records, not targets to optimise.</p></div></div>
+  </section>;
+}
+function Stat({ icon: Icon, label, value }: any) { return <article className="stat-card"><div className="stat-top"><span>{label}</span><Icon size={18}/></div><strong>{value}</strong></article>; }
+function Empty({ title, body }: any) { return <div className="empty-state"><div className="empty-symbol"><BookOpen size={22}/></div><b>{title}</b><p>{body}</p></div>; }
+
+function SceneCard({
+  scene,
+  performers,
+  studios,
+  ratings,
+  onDelete,
+  onRate
+}: {
+  scene: Scene;
+  performers: Performer[];
+  studios: Studio[];
+  ratings: Rating[];
+  onDelete: () => void;
+  onRate: (value: number, notes: string) => void;
+}) {
+  const names = scene.performerIds.map((id: string) => performers.find((p: Performer) => p.id === id)?.name).filter(Boolean);
+  const sceneRatings = ratings.filter((r: Rating) => r.sceneId === scene.id);
+  const avg = sceneRatings.length ? sceneRatings.reduce((n: number, r: Rating) => n + r.overall, 0) / sceneRatings.length : null;
+  const [rating, setRating] = useState("7"); const [notes, setNotes] = useState("");
+  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster"><Film size={25}/></div><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div><div className="scene-body"><div className="scene-meta">{studios.find((x: Studio) => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{scene.genreTags && <div className="tag-row">{scene.genreTags.split(",").map((t: string) => <span className="tag" key={t}>{t.trim()}</span>)}</div>}
+    <div className="scene-footer"><span>{avg === null ? "Not rated" : `★ ${avg.toFixed(1)} · ${sceneRatings.length} rating(s)`}</span>{scene.sourceUrl && <a href={scene.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}</div>
+    <details className="rate-details"><summary>Add personal rating</summary><form onSubmit={e => { e.preventDefault(); onRate(Number(rating), notes); }}><select value={rating} onChange={e => setRating(e.target.value)}>{Array.from({length: 21}, (_, i) => i * .5).map(v => <option key={v} value={v}>{v.toFixed(1)} / 10</option>)}</select><input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes"/><button className="small-primary">Save rating</button></form></details>
+  </div></article>;
+}
+
+function Journal({
+  sessions,
+  scenes,
+  onDelete
+}: {
+  sessions: Session[];
+  scenes: Scene[];
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <section>
+      <div className="section-head">
+        <div><h2>Viewing journal</h2><p>Optional notes on viewing, masturbation and satisfaction.</p></div>
+      </div>
+      <div className="surface table-surface">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th><th>Scene</th><th>Duration</th><th>Masturbated</th>
+              <th>Ejaculated</th><th>Satisfaction</th><th>Intentionality</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {sessions.map((s: Session) => (
+              <tr key={s.id}>
+                <td>{new Date(s.viewedAt).toLocaleString()}</td>
+                <td>{scenes.find((x: Scene) => x.id === s.sceneId)?.title || "—"}</td>
+                <td>{s.durationMinutes ?? "—"} min</td>
+                <td>{s.masturbated ? "Yes" : "No"}</td>
+                <td>{s.ejaculated ? "Yes" : "No"}</td>
+                <td>{s.satisfaction ?? "—"}</td>
+                <td>{s.intentionality ?? "—"}</td>
+                <td>
+                  <button className="icon-btn danger-icon" onClick={() => onDelete(s.id)}>
+                    <Trash2 size={15} />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!sessions.length && (
+          <Empty title="No journal entries" body="Use Add new to record a session if you want to." />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function ScreenshotInbox({
+  screenshots,
+  scenes,
+  onUpload,
+  onDelete
+}: {
+  screenshots: Screenshot[];
+  scenes: Scene[];
+  onUpload: (file: File, sceneId: string) => Promise<void>;
+  onDelete: (item: Screenshot) => void;
+}) {
+  const [file, setFile] = useState<File | null>(null); const [sceneId, setSceneId] = useState(""); const [busy, setBusy] = useState(false); const [localError, setLocalError] = useState("");
+  const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
+  const [imageErrors, setImageErrors] = useState<Record<string, string>>({});
+  const [loadingImage, setLoadingImage] = useState("");
+  const objectUrls = useRef(new Map<string, string>());
+  useEffect(() => () => {
+    for (const url of objectUrls.current.values()) URL.revokeObjectURL(url);
+  }, []);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault(); if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) { setLocalError("Choose a JPG, PNG or WebP image."); return; }
+    if (file.size > 12 * 1024 * 1024) { setLocalError("Image must be smaller than 12 MB."); return; }
+    setBusy(true); setLocalError("");
+    try { await onUpload(file, sceneId); setFile(null); (e.target as HTMLFormElement).reset(); }
+    catch (err) { setLocalError(message(err)); }
+    finally { setBusy(false); }
+  }
+  async function toggleImage(item: Screenshot) {
+    const currentUrl = objectUrls.current.get(item.id);
+    if (currentUrl) {
+      URL.revokeObjectURL(currentUrl);
+      objectUrls.current.delete(item.id);
+      setImageUrls(current => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
+      return;
+    }
+    setLoadingImage(item.id);
+    setImageErrors(current => ({ ...current, [item.id]: "" }));
+    try {
+      const url = URL.createObjectURL(await getScreenshotImage(item));
+      objectUrls.current.set(item.id, url);
+      setImageUrls(current => ({ ...current, [item.id]: url }));
+    } catch (error) {
+      setImageErrors(current => ({ ...current, [item.id]: message(error) }));
+    } finally {
+      setLoadingImage("");
+    }
+  }
+
+  return <section><div className="section-head"><div><h2>Screenshot inbox</h2><p>Images are compressed in your browser and stored privately in Supabase Storage.</p></div></div><div className="surface upload-panel"><form onSubmit={submit} className="upload-form"><label className="file-drop"><Camera size={23}/><b>{file ? file.name : "Choose an image"}</b><span>JPG, PNG or WebP · up to 12 MiB before compression</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files?.[0] || null)}/></label><label>Link to scene<select value={sceneId} onChange={e => setSceneId(e.target.value)}><option value="">Unlinked screenshot</option>{scenes.map((s: Scene) => <option key={s.id} value={s.id}>{s.title}</option>)}</select></label><button className="primary" disabled={!file || busy}>{busy ? "Compressing and saving…" : "Save screenshot"}</button></form>{localError && <p className="error-text">{localError}</p>}<p className="helper">Each compressed image must be at most {MAX_SCREENSHOT_BYTES / 1024} KiB. Images are stored in a private bucket and loaded only when you choose to view or export them. Screenshot AI analysis is disabled; no image is sent to an external provider.</p></div>
+    <div className="screenshot-grid">{screenshots.map((im: Screenshot) => <article className="screenshot-card" key={im.id}>
+      <div className="screenshot-preview">{imageUrls[im.id]
+        ? <img src={imageUrls[im.id]} alt="Private screenshot"/>
+        : <div className="screenshot-placeholder"><Camera size={24}/><span>{im.storageBackend === "firebase" ? "Legacy Firebase image not copied to Supabase" : "Private image not loaded"}</span></div>}</div>
+      <div className="screenshot-info"><div className="scene-meta">{scenes.find((s: Scene) => s.id === im.sceneId)?.title || "Unlinked"}</div>
+        <h3>{im.visiblePeopleCount === null ? "Screenshot analysis is disabled" : `${im.visiblePeopleCount} visible person(s) — previously analysed`}</h3>
+        <p>{im.description || "No AI description available."}</p>
+        <small>{im.imageSizeBytes ? `${(im.imageSizeBytes / 1024).toFixed(0)} KiB` : "Legacy image"} · {im.analysisStatus || "unknown"}</small>
+        {im.storageBackend === "supabase" && <button className="text-button" disabled={loadingImage === im.id} onClick={() => void toggleImage(im)}>
+          {loadingImage === im.id ? "Loading image…" : imageUrls[im.id] ? "Hide image" : "Load image"}
+        </button>}
+        {imageErrors[im.id] && <p className="error-text">{imageErrors[im.id]}</p>}
+        {im.storageBackend === "firebase" && <p className="helper">This legacy record remains here, but its image stays in the original Firebase project.</p>}
+        {im.storageBackend === "supabase" && <button className="text-button danger-text" onClick={() => {
+          const confirmation = "Delete this screenshot and its private Supabase image?";
+          if (!window.confirm(confirmation)) return;
+          const url = objectUrls.current.get(im.id);
+          if (url) URL.revokeObjectURL(url);
+          objectUrls.current.delete(im.id);
+          onDelete(im);
+        }}>Delete screenshot</button>}
+      </div></article>)}{!screenshots.length && <Empty title="No screenshots" body="Upload a still when you want to add a private image."/>}</div>
+  </section>;
+}
+
+type SessionForm = {
+  sceneId: string;
+  durationMinutes: string;
+  masturbated: boolean;
+  ejaculated: boolean;
+  satisfaction: string;
+  intentionality: string;
+  notes: string;
+};
+
+type AddModalProps = {
+  onClose: () => void;
+  tab: Tab;
+  scenes: Scene[];
+  performers: Performer[];
+  studios: Studio[];
+  onScene: (data: typeof blankScene, metadata: ImportedSceneMetadata | null) => Promise<void>;
+  onPerformer: (data: typeof blankPerformer) => Promise<void>;
+  onStudio: (data: typeof blankStudio) => Promise<void>;
+  onSession: (data: SessionForm) => Promise<void>;
+};
+
+function AddModal({
+  onClose,
+  tab,
+  scenes,
+  performers,
+  studios,
+  onScene,
+  onPerformer,
+  onStudio,
+  onSession
+}: AddModalProps) {
+  const defaultType = tab === "scenes" ? "scene" : tab === "performers" ? "performer" : tab === "studios" ? "studio" : tab === "journal" ? "session" : "scene";
+  const [type, setType] = useState(defaultType);
+  const [scene, setScene] = useState(blankScene); const [performer, setPerformer] = useState(blankPerformer); const [studio, setStudio] = useState(blankStudio);
+  const [session, setSession] = useState<SessionForm>({ sceneId: "", durationMinutes: "", masturbated: false, ejaculated: false, satisfaction: "", intentionality: "", notes: "" });
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  const [importError, setImportError] = useState("");
+  const [pasteMessage, setPasteMessage] = useState("");
+  const [importedMetadata, setImportedMetadata] = useState<ImportedSceneMetadata | null>(null);
+  const [sceneSearchQuery, setSceneSearchQuery] = useState("");
+  const [scenePasteText, setScenePasteText] = useState("");
+  const [performerPasteText, setPerformerPasteText] = useState("");
+  async function submit(e: React.FormEvent) {
+    e.preventDefault(); setBusy(true); setErr("");
+    try {
+      if (type === "scene") { if (!scene.title.trim()) throw new Error("Scene title is required."); await onScene(scene, importedMetadata); }
+      if (type === "performer") { if (!performer.name.trim()) throw new Error("Performer name is required."); await onPerformer(performer); }
+      if (type === "studio") { if (!studio.name.trim()) throw new Error("Studio name is required."); await onStudio(studio); }
+      if (type === "session") await onSession(session);
+    } catch (e) { setErr(message(e)); }
+    finally { setBusy(false); }
+  }
+  const setS = <K extends keyof typeof blankScene>(key: K, value: (typeof blankScene)[K]) => {
+    setScene(old => ({ ...old, [key]: value }));
+  };
+  function applyImportedMetadata(metadata: ImportedSceneMetadata, sourceUrl = scene.sourceUrl) {
+    setImportedMetadata(metadata);
+    setScene(old => ({
+      ...old,
+      sourceUrl,
+      title: metadata.title || old.title,
+      releaseDate: metadata.releaseDate || old.releaseDate,
+      durationSeconds: metadata.durationSeconds === null ? old.durationSeconds : String(metadata.durationSeconds),
+      studioId: old.studioId || studios.find(item =>
+        item.name.trim().toLocaleLowerCase() === metadata.studio?.name.trim().toLocaleLowerCase()
+      )?.id || "",
+      performerIds: [...new Set([
+        ...old.performerIds,
+        ...metadata.performers.map(person =>
+          performers.find(item => item.name.trim().toLocaleLowerCase() === person.name.trim().toLocaleLowerCase())?.id
+        ).filter((id): id is string => Boolean(id))
+      ])],
+      genreTags: metadata.tags.length ? metadata.tags.join(", ") : old.genreTags
+    }));
+  }
+  function parseScenePaste() {
+    const lines = pastedLines(scenePasteText);
+    if (!lines.length) {
+      setImportError("Paste scene details from the page first.");
+      setPasteMessage("");
+      return;
+    }
+    const pastedTitle = pastedField(lines, "title|scene title|name");
+    const title = pastedTitle || scene.title.trim();
+    const studioName = pastedField(lines, "studio|site|producer");
+    const performerNames = pastedField(lines, "performers|performer|actors|models|cast")
+      .split(/[,;|]/).map(value => value.trim()).filter(Boolean).slice(0, 40);
+    const tags = pastedField(lines, "tags|genres|genre")
+      .split(/[,;|]/).map(value => value.trim()).filter(Boolean).slice(0, 30);
+    const releaseDate = pastedDate(pastedField(lines, "release date|released|date published|date"));
+    const durationSeconds = pastedDuration(pastedField(lines, "duration|length|runtime|run time"));
+    const hasMetadata = Boolean(pastedTitle || studioName || performerNames.length || tags.length || releaseDate || durationSeconds);
+    if (!hasMetadata) {
+      setImportError("No scene fields recognized. Try labeled lines such as Title:, Studio:, Performers:, Release date:, Duration:, and Tags:.");
+      setPasteMessage("");
+      return;
+    }
+    const metadata: ImportedSceneMetadata = {
+      title,
+      releaseDate,
+      durationSeconds,
+      studio: studioName ? { name: studioName.slice(0, 180), website: "" } : null,
+      performers: performerNames.map(name => ({ name: name.slice(0, 180), aliases: "", profileUrl: "" })),
+      tags
+    };
+    applyImportedMetadata(metadata);
+    setImportError("");
+    setPasteMessage("Fields filled from your pasted text. Review them before saving.");
+  }
+  function parsePerformerPaste() {
+    const lines = pastedLines(performerPasteText);
+    if (!lines.length) {
+      setImportError("Paste performer details from the page first.");
+      setPasteMessage("");
+      return;
+    }
+    const pastedName = pastedField(lines, "stage name|performer|name");
+    const name = pastedName || performer.name.trim();
+    const aliases = pastedField(lines, "aliases|also known as|aka");
+    const profileUrl = pastedField(lines, "profile url|url|link") || pastedUrl(lines);
+    if (!pastedName && !aliases && !profileUrl) {
+      setImportError("No performer fields recognized. Try labeled lines such as Name:, Aliases:, and Profile URL:.");
+      setPasteMessage("");
+      return;
+    }
+    setPerformer(old => ({
+      ...old,
+      name: name || old.name,
+      aliases: aliases || old.aliases,
+      profileUrl: profileUrl || old.profileUrl
+    }));
+    setImportError("");
+    setPasteMessage("Fields filled from your pasted text. Review them before saving.");
+  }
+  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="modal"><div className="modal-head"><div><div className="eyebrow">ADD TO YOUR ARCHIVE</div><h2>New record</h2></div><button className="icon-btn" onClick={onClose}><X/></button></div><div className="type-tabs">{[["scene","Scene"],["performer","Performer"],["studio","Studio"],["session","Journal entry"]].map(([v,l]) => <button key={v} className={type === v ? "type-tab selected" : "type-tab"} onClick={() => setType(v)}>{l}</button>)}</div><form onSubmit={submit} className="modal-form">
+    {type === "scene" && <>
+      <label>Search NaughtyBlog
+        <div className="import-row">
+          <input value={sceneSearchQuery} onChange={e => setSceneSearchQuery(e.target.value)} placeholder="Scene title or performer"/>
+          <button type="button" className="secondary" disabled={!sceneSearchQuery.trim()} onClick={() => window.open(
+            siteSearchUrl("naughtyblog.st", sceneSearchQuery), "_blank", "noopener,noreferrer"
+          )}>Search</button>
+        </div>
+      </label>
+      <p className="helper">Search opens Google with a NaughtyBlog-only query; Google receives your search terms only when you click Search. Copy the page details and paste them below. The pasted text is parsed in this browser.</p>
+      <label>Paste scene details<textarea value={scenePasteText} onChange={e => {
+        setScenePasteText(e.target.value);
+        setImportError("");
+        setPasteMessage("");
+      }} placeholder={"Title: ...\nStudio: ...\nPerformers: ...\nRelease date: ...\nDuration: ...\nTags: ..."} maxLength={50000}/></label>
+      <button type="button" className="secondary" onClick={parseScenePaste}>Fill fields from pasted text</button>
+      {importError && <p className="error-text">{importError}</p>}
+      {pasteMessage && <p className="helper">{pasteMessage}</p>}
+      {importedMetadata && <p className="helper">
+        {importedMetadata.studio ? `Studio: ${importedMetadata.studio.name}. ` : ""}
+        {importedMetadata.performers.length
+          ? `Performers: ${importedMetadata.performers.map(person => person.name).join(", ")}. Missing directory entries will be added when you save.`
+          : "Review the imported fields before saving."}
+      </p>}
+      <label>Source URL<input type="url" value={scene.sourceUrl} onChange={e => setS("sourceUrl", e.target.value)} placeholder="https://..."/></label>
+      <label>Scene title<input value={scene.title} onChange={e => setS("title",e.target.value)} required/></label>
+      <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label></div>
+      <label>Performers<select multiple size={4} value={scene.performerIds} onChange={e => setS("performerIds",Array.from(e.target.selectedOptions).map(o => o.value))}>{performers.map((p: Performer) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><small>Use Cmd/Ctrl to select existing performers. Detected names are added on save.</small></label>
+      <div className="two-col"><label>Duration (seconds)<input type="number" min="1" value={scene.durationSeconds} onChange={e => setS("durationSeconds",e.target.value)}/></label><label>Tags<input value={scene.genreTags} onChange={e => setS("genreTags",e.target.value)} placeholder="comma-separated tags"/></label></div>
+      <label>Notes<textarea value={scene.notes} onChange={e => setS("notes",e.target.value)}/></label>
+    </>}
+    {type === "performer" && <>
+      <label>Performer name<input value={performer.name} onChange={e => setPerformer({...performer,name:e.target.value})} required/></label>
+      <button type="button" className="secondary" disabled={!performer.name.trim()} onClick={() => window.open(
+        siteSearchUrl("babepedia.com", performer.name), "_blank", "noopener,noreferrer"
+      )}>Search Babepedia</button>
+      <p className="helper">Search opens Google with a Babepedia-only query; Google receives the performer name only when you click Search. Copy profile text and paste it here. Pasted text is parsed in this browser and is not uploaded.</p>
+      <label>Paste profile details<textarea value={performerPasteText} onChange={e => {
+        setPerformerPasteText(e.target.value);
+        setImportError("");
+        setPasteMessage("");
+      }} placeholder={"Name: ...\nAliases: ...\nProfile URL: ..."} maxLength={50000}/></label>
+      <button type="button" className="secondary" onClick={parsePerformerPaste}>Fill fields from pasted text</button>
+      {importError && <p className="error-text">{importError}</p>}
+      {pasteMessage && <p className="helper">{pasteMessage}</p>}
+      <label>Aliases<input value={performer.aliases} onChange={e => setPerformer({...performer,aliases:e.target.value})}/></label>
+      <label>Public profile URL<input type="url" value={performer.profileUrl} onChange={e => setPerformer({...performer,profileUrl:e.target.value})}/></label>
+      <label>Notes<textarea value={performer.notes} onChange={e => setPerformer({...performer,notes:e.target.value})}/></label>
+    </>}
+    {type === "studio" && <><label>Studio name<input value={studio.name} onChange={e => setStudio({...studio,name:e.target.value})} required/></label><label>Website<input type="url" value={studio.website} onChange={e => setStudio({...studio,website:e.target.value})}/></label></>}
+    {type === "session" && <><label>Scene<select value={session.sceneId} onChange={e => setSession({...session,sceneId:e.target.value})}><option value="">Unlinked session</option>{scenes.map((s: Scene) => <option value={s.id} key={s.id}>{s.title}</option>)}</select></label><div className="two-col"><label>Duration (minutes)<input type="number" min="0" value={session.durationMinutes} onChange={e => setSession({...session,durationMinutes:e.target.value})}/></label><label>Satisfaction (1–10)<input type="number" min="1" max="10" value={session.satisfaction} onChange={e => setSession({...session,satisfaction:e.target.value})}/></label></div><label>Intentionality (1–10)<input type="number" min="1" max="10" value={session.intentionality} onChange={e => setSession({...session,intentionality:e.target.value})}/></label><div className="check-row"><label><input type="checkbox" checked={session.masturbated} onChange={e => setSession({...session,masturbated:e.target.checked})}/> Masturbated</label><label><input type="checkbox" checked={session.ejaculated} onChange={e => setSession({...session,ejaculated:e.target.checked})}/> Ejaculated</label></div><label>Notes<textarea value={session.notes} onChange={e => setSession({...session,notes:e.target.value})}/></label></>}
+    {err && <p className="error-text">{err}</p>}<div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save record"}</button></div>
+  </form></div></div>;
+}

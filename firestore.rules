@@ -1,0 +1,93 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owns(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function textWithin(value, maxLen) {
+      return value is string && value.size() <= maxLen;
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if owns(uid);
+      allow delete: if false;
+
+      match /performers/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid) && textWithin(request.resource.data.name, 180);
+      }
+      match /studios/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid) && textWithin(request.resource.data.name, 180);
+      }
+      match /scenes/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid)
+          && textWithin(request.resource.data.title, 300)
+          && request.resource.data.performerIds is list
+          && request.resource.data.performerIds.size() <= 40;
+      }
+      match /sessions/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid)
+          && request.resource.data.masturbated is bool
+          && request.resource.data.ejaculated is bool
+          && (!('satisfaction' in request.resource.data)
+              || request.resource.data.satisfaction == null
+              || (request.resource.data.satisfaction is int
+                  && request.resource.data.satisfaction >= 1
+                  && request.resource.data.satisfaction <= 10));
+      }
+      match /ratings/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid)
+          && request.resource.data.overall is number
+          && request.resource.data.overall >= 0
+          && request.resource.data.overall <= 10;
+      }
+      match /screenshots/{id} {
+        allow read: if owns(uid);
+        allow delete: if owns(uid)
+          && 'imageDocumentId' in resource.data
+          && !existsAfter(/databases/$(database)/documents/users/$(uid)/screenshotBlobs/$(id));
+        allow create, update: if owns(uid)
+          && (
+            (
+              request.resource.data.imageDocumentId == id
+              && request.resource.data.imageContentType == 'image/jpeg'
+              && request.resource.data.imageSizeBytes is int
+              && request.resource.data.imageSizeBytes > 0
+              && request.resource.data.imageSizeBytes <= 819200
+              && existsAfter(/databases/$(database)/documents/users/$(uid)/screenshotBlobs/$(id))
+              && getAfter(/databases/$(database)/documents/users/$(uid)/screenshotBlobs/$(id)).data.imageBytes is bytes
+              && getAfter(/databases/$(database)/documents/users/$(uid)/screenshotBlobs/$(id)).data.imageBytes.size()
+                == request.resource.data.imageSizeBytes
+            )
+            || (
+              'storagePath' in request.resource.data
+              && textWithin(request.resource.data.storagePath, 500)
+              && request.resource.data.storagePath.matches('users/' + uid + '/screenshots/.*')
+            )
+          );
+      }
+      match /screenshotBlobs/{id} {
+        allow read: if owns(uid);
+        allow delete: if owns(uid)
+          && !existsAfter(/databases/$(database)/documents/users/$(uid)/screenshots/$(id));
+        allow create, update: if owns(uid)
+          && request.resource.data.keys().hasOnly(['imageBytes', 'contentType', 'sizeBytes'])
+          && request.resource.data.imageBytes is bytes
+          && request.resource.data.imageBytes.size() > 0
+          && request.resource.data.imageBytes.size() <= 819200
+          && request.resource.data.contentType == 'image/jpeg'
+          && request.resource.data.sizeBytes is int
+          && request.resource.data.sizeBytes == request.resource.data.imageBytes.size()
+          && existsAfter(/databases/$(database)/documents/users/$(uid)/screenshots/$(id))
+          && getAfter(/databases/$(database)/documents/users/$(uid)/screenshots/$(id)).data.imageDocumentId == id
+          && getAfter(/databases/$(database)/documents/users/$(uid)/screenshots/$(id)).data.imageSizeBytes
+            == request.resource.data.imageBytes.size();
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

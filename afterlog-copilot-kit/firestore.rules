@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owns(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function textWithin(value, maxLen) {
+      return value is string && value.size() <= maxLen;
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if owns(uid);
+      allow delete: if false;
+
+      match /performers/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid) && textWithin(request.resource.data.name, 180);
+      }
+      match /studios/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid) && textWithin(request.resource.data.name, 180);
+      }
+      match /scenes/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid)
+          && textWithin(request.resource.data.title, 300)
+          && request.resource.data.performerIds is list
+          && request.resource.data.performerIds.size() <= 40;
+      }
+      match /sessions/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid)
+          && request.resource.data.masturbated is bool
+          && request.resource.data.ejaculated is bool
+          && (!('satisfaction' in request.resource.data)
+              || request.resource.data.satisfaction == null
+              || (request.resource.data.satisfaction is int
+                  && request.resource.data.satisfaction >= 1
+                  && request.resource.data.satisfaction <= 10));
+      }
+      match /ratings/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid)
+          && request.resource.data.overall is number
+          && request.resource.data.overall >= 0
+          && request.resource.data.overall <= 10;
+      }
+      match /screenshots/{id} {
+        allow read, delete: if owns(uid);
+        allow create, update: if owns(uid)
+          && textWithin(request.resource.data.storagePath, 500)
+          && request.resource.data.storagePath.matches('users/' + uid + '/screenshots/.*');
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

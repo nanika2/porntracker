@@ -1,0 +1,426 @@
+import type {
+  Performer, Studio, Scene, Session, Rating, Screenshot,
+  ImportedSceneMetadata
+} from "./types";
+import { requireSupabase } from "./supabase";
+
+export const MAX_SCREENSHOT_BYTES = 800 * 1024;
+const MAX_SOURCE_IMAGE_BYTES = 12 * 1024 * 1024;
+const SCREENSHOT_BUCKET = "afterlog-screenshots";
+
+type TableName = "performers" | "studios" | "scenes" | "sessions" | "ratings" | "screenshots";
+type DataRecord = Record<string, unknown>;
+
+function toDatabaseRecord(data: DataRecord): DataRecord {
+  return Object.fromEntries(Object.entries(data).map(([key, value]) => [
+    key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`),
+    value
+  ]));
+}
+
+function fromDatabaseRecord<T>(data: DataRecord): T {
+  const record: DataRecord = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (key === "user_id") continue;
+    const camelKey = key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+    record[camelKey] = value;
+  }
+  return record as T;
+}
+
+async function currentUserId(): Promise<string> {
+  const { data, error } = await requireSupabase().auth.getSession();
+  if (error) throw error;
+  const userId = data.session?.user.id;
+  if (!userId) throw new Error("You must be signed in.");
+  return userId;
+}
+
+export async function listItems<T>(name: TableName, sort = "createdAt"): Promise<T[]> {
+  const column = sort.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
+  const { data, error } = await requireSupabase()
+    .from(name)
+    .select("*")
+    .order(column, { ascending: sort === "name" });
+  if (error) throw error;
+  return (data || []).map(row => fromDatabaseRecord<T>(row as DataRecord));
+}
+
+export async function listPerformers(): Promise<Performer[]> {
+  return listItems<Performer>("performers", "name");
+}
+
+export async function listStudios(): Promise<Studio[]> {
+  return listItems<Studio>("studios", "name");
+}
+
+export async function listScenes(): Promise<Scene[]> {
+  return listItems<Scene>("scenes");
+}
+
+export async function listSessions(): Promise<Session[]> {
+  return listItems<Session>("sessions", "viewedAt");
+}
+
+export async function listRatings(): Promise<Rating[]> {
+  return listItems<Rating>("ratings");
+}
+
+export async function listScreenshots(): Promise<Screenshot[]> {
+  return listItems<Screenshot>("screenshots");
+}
+
+export async function createItem(name: TableName, data: DataRecord) {
+  const userId = await currentUserId();
+  const { data: result, error } = await requireSupabase()
+    .from(name)
+    .insert({ ...toDatabaseRecord(data), user_id: userId })
+    .select("id")
+    .single();
+  if (error) throw error;
+  return { id: String(result.id) };
+}
+
+export async function removeItem(name: TableName, id: string) {
+  const { data, error } = await requireSupabase()
+    .from(name)
+    .delete()
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("Record not found or not permitted.");
+}
+
+export async function updateItem(name: TableName, id: string, data: DataRecord) {
+  const { data: result, error } = await requireSupabase()
+    .from(name)
+    .update(toDatabaseRecord(data))
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+  if (error) throw error;
+  if (!result) throw new Error("Record not found or not permitted.");
+}
+
+export async function createSceneWithImportedMetadata(
+  scene: Omit<Scene, "id" | "createdAt">,
+  metadata: ImportedSceneMetadata | null
+) {
+  if (!metadata) return createItem("scenes", scene);
+
+  const { data, error } = await requireSupabase().rpc("create_scene_with_metadata", {
+    p_scene: scene,
+    p_metadata: metadata
+  });
+  if (error) throw error;
+  if (typeof data !== "string") throw new Error("Supabase returned an invalid scene ID.");
+  return { id: data };
+}
+
+async function canvasJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (!blob) reject(new Error("The browser could not compress this image."));
+      else resolve(blob);
+    }, "image/jpeg", quality);
+  });
+}
+
+async function compressScreenshot(file: File): Promise<Blob> {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error("Choose a JPG, PNG or WebP image.");
+  }
+  if (!file.size || file.size > MAX_SOURCE_IMAGE_BYTES) {
+    throw new Error("Choose an image no larger than 12 MiB.");
+  }
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("This browser cannot resize images. Use a supported browser or a smaller image.");
+  }
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("The selected file could not be opened as an image.");
+  }
+  try {
+    let scale = Math.min(1, 1920 / Math.max(bitmap.width, bitmap.height));
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("The browser could not prepare this image for compression.");
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.86, 0.76, 0.66, 0.56, 0.46]) {
+        const compressed = await canvasJpeg(canvas, quality);
+        if (compressed.type !== "image/jpeg") {
+          throw new Error("The browser could not encode the image as JPEG.");
+        }
+        if (compressed.size <= MAX_SCREENSHOT_BYTES) return compressed;
+      }
+      if (Math.max(canvas.width, canvas.height) <= 320) break;
+      scale *= 0.75;
+    }
+  } finally {
+    bitmap.close();
+  }
+  throw new Error("This image could not be reduced below 800 KiB. Choose a smaller or simpler image.");
+}
+
+function isOwnedStoragePath(path: string, ownerId: string): boolean {
+  return path.startsWith(`${ownerId}/`)
+    && path.split("/").length === 2
+    && !path.split("/").some(segment => segment === "." || segment === "..");
+}
+
+async function removeStorageObject(path: string) {
+  const { error } = await requireSupabase().storage.from(SCREENSHOT_BUCKET).remove([path]);
+  if (error) throw error;
+}
+
+async function uploadScreenshotBytes(
+  image: Blob,
+  sceneId: string,
+  id?: string,
+  createdAt?: string
+): Promise<Screenshot> {
+  const client = requireSupabase();
+  const { data, error: sessionError } = await client.auth.getSession();
+  if (sessionError) throw sessionError;
+  const accessToken = data.session?.access_token;
+  if (!accessToken) throw new Error("You must be signed in.");
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "image/jpeg",
+    "X-Afterlog-Scene-Id": sceneId
+  };
+  if (id) headers["X-Afterlog-Screenshot-Id"] = id;
+  if (createdAt) headers["X-Afterlog-Created-At"] = createdAt;
+  const response = await fetch("/api/screenshots", { method: "POST", headers, body: image });
+  let result: unknown;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error("The screenshot server returned an invalid response.");
+  }
+  if (!response.ok) {
+    const error = isRecord(result) && typeof result.error === "string"
+      ? result.error
+      : "The screenshot upload failed.";
+    throw new Error(error);
+  }
+  if (!isRecord(result) || !isRecord(result.screenshot)) {
+    throw new Error("The screenshot server returned invalid metadata.");
+  }
+  return fromDatabaseRecord<Screenshot>(result.screenshot);
+}
+
+export async function uploadScreenshot(file: File, sceneId: string): Promise<Screenshot> {
+  const image = await compressScreenshot(file);
+  return uploadScreenshotBytes(image, sceneId);
+}
+
+export async function getScreenshotImage(screenshot: Screenshot): Promise<Blob> {
+  const userId = await currentUserId();
+  if (screenshot.storageBackend !== "supabase" || !screenshot.storagePath) {
+    throw new Error("This legacy screenshot image is still stored in Firebase and was not copied to Supabase.");
+  }
+  if (!isOwnedStoragePath(screenshot.storagePath, userId)) {
+    throw new Error("The screenshot path does not belong to your account.");
+  }
+  const { data, error } = await requireSupabase().storage
+    .from(SCREENSHOT_BUCKET)
+    .download(screenshot.storagePath);
+  if (error) throw error;
+  if (data.type !== "image/jpeg"
+    || data.size <= 0
+    || data.size > MAX_SCREENSHOT_BYTES
+    || (screenshot.imageSizeBytes !== null && screenshot.imageSizeBytes !== undefined
+      && data.size !== screenshot.imageSizeBytes)) {
+    throw new Error("The stored screenshot image is invalid or exceeds the 800 KiB limit.");
+  }
+  return data;
+}
+
+export async function deleteScreenshot(item: Screenshot) {
+  const userId = await currentUserId();
+  if (item.storageBackend !== "supabase" || !item.storagePath) {
+    throw new Error("Legacy Firebase screenshot records cannot be deleted from Supabase.");
+  }
+  if (!isOwnedStoragePath(item.storagePath, userId)) {
+    throw new Error("The screenshot path does not belong to your account.");
+  }
+  await removeStorageObject(item.storagePath);
+  const { data, error } = await requireSupabase()
+    .from("screenshots")
+    .delete()
+    .eq("id", item.id)
+    .select("id")
+    .maybeSingle();
+  if (error || !data) {
+    const reason = error?.message || "record not found or not permitted";
+    throw new Error(`The image was removed, but its screenshot record could not be deleted: ${reason}`);
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 32 * 1024) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32 * 1024));
+  }
+  return btoa(binary);
+}
+
+export async function exportUserData() {
+  const names: TableName[] = ["performers", "studios", "scenes", "sessions", "ratings"];
+  const data: Record<string, unknown[]> = {};
+  for (const name of names) data[name] = await listItems(name);
+  const screenshots = await listScreenshots();
+  data.screenshots = await Promise.all(screenshots.map(async screenshot => {
+    const exported: DataRecord = { ...screenshot };
+    if (screenshot.storageBackend === "supabase" && screenshot.storagePath) {
+      const image = await getScreenshotImage(screenshot);
+      exported.imageBase64 = bytesToBase64(new Uint8Array(await image.arrayBuffer()));
+      exported.imageEncoding = "base64";
+    } else if (screenshot.storageBackend === "firebase") {
+      exported.imageExportStatus = "legacy Firebase image not copied to Supabase";
+    }
+    return exported;
+  }));
+  return data;
+}
+
+const importFields: Record<Exclude<TableName, "screenshots">, readonly string[]> = {
+  performers: ["name", "aliases", "profileUrl", "notes", "createdAt"],
+  studios: ["name", "website", "createdAt"],
+  scenes: ["title", "sourceUrl", "releaseDate", "durationSeconds", "studioId", "performerIds", "genreTags", "notes", "createdAt"],
+  sessions: ["sceneId", "viewedAt", "durationMinutes", "masturbated", "ejaculated", "satisfaction", "intentionality", "notes"],
+  ratings: ["sceneId", "overall", "performance", "production", "notes", "createdAt"]
+};
+
+function isRecord(value: unknown): value is DataRecord {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function importRow(table: Exclude<TableName, "screenshots">, value: unknown): DataRecord {
+  if (!isRecord(value) || typeof value.id !== "string" || !value.id.trim() || value.id.length > 200) {
+    throw new Error(`The ${table} export contains a record without a valid ID.`);
+  }
+  const row: DataRecord = { id: value.id };
+  for (const field of importFields[table]) {
+    if (Object.hasOwn(value, field)) row[field] = value[field];
+  }
+  return row;
+}
+
+function decodeJpeg(value: unknown): Blob {
+  if (typeof value !== "string" || value.length > Math.ceil(MAX_SCREENSHOT_BYTES * 4 / 3) + 8) {
+    throw new Error("An exported screenshot image exceeds the 800 KiB limit.");
+  }
+  let binary: string;
+  try {
+    binary = atob(value);
+  } catch {
+    throw new Error("The export contains an invalid screenshot image.");
+  }
+  if (!binary.length || binary.length > MAX_SCREENSHOT_BYTES) {
+    throw new Error("An exported screenshot image exceeds the 800 KiB limit.");
+  }
+  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    throw new Error("The export contains an image that is not a valid JPEG.");
+  }
+  return new Blob([bytes], { type: "image/jpeg" });
+}
+
+export async function importUserData(value: unknown): Promise<Record<TableName, { imported: number; skipped: number }>> {
+  if (!isRecord(value)) throw new Error("Choose a valid Afterlog JSON export.");
+  const client = requireSupabase();
+  const userId = await currentUserId();
+  const result: Record<TableName, { imported: number; skipped: number }> = {
+    performers: { imported: 0, skipped: 0 },
+    studios: { imported: 0, skipped: 0 },
+    scenes: { imported: 0, skipped: 0 },
+    sessions: { imported: 0, skipped: 0 },
+    ratings: { imported: 0, skipped: 0 },
+    screenshots: { imported: 0, skipped: 0 }
+  };
+
+  for (const table of ["performers", "studios", "scenes", "sessions", "ratings"] as const) {
+    const rows = value[table];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows)) throw new Error(`The ${table} export must be a list.`);
+    for (const record of rows) {
+      const row = importRow(table, record);
+      const { data: existing, error: lookupError } = await client
+        .from(table)
+        .select("id")
+        .eq("id", String(row.id))
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+      if (existing) {
+        result[table].skipped += 1;
+        continue;
+      }
+      const { error } = await client.from(table).insert({
+        ...toDatabaseRecord(row),
+        user_id: userId
+      });
+      if (error) throw new Error(`Could not import a ${table} record: ${error.message}`);
+      result[table].imported += 1;
+    }
+  }
+
+  const screenshotRows = value.screenshots;
+  if (screenshotRows !== undefined) {
+    if (!Array.isArray(screenshotRows)) throw new Error("The screenshots export must be a list.");
+    for (const record of screenshotRows) {
+      if (!isRecord(record) || typeof record.id !== "string" || !record.id.trim() || record.id.length > 200) {
+        throw new Error("The screenshots export contains a record without a valid ID.");
+      }
+      const { data: existing, error: lookupError } = await client
+        .from("screenshots")
+        .select("id")
+        .eq("id", record.id)
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+      if (existing) {
+        result.screenshots.skipped += 1;
+        continue;
+      }
+
+      const sceneId = typeof record.sceneId === "string" ? record.sceneId : "";
+      if (record.imageEncoding === "base64") {
+        await uploadScreenshotBytes(
+          decodeJpeg(record.imageBase64),
+          sceneId,
+          record.id,
+          typeof record.createdAt === "string" ? record.createdAt : undefined
+        );
+      } else {
+        const { error } = await client.from("screenshots").insert({
+          id: record.id,
+          user_id: userId,
+          scene_id: sceneId,
+          storage_path: typeof record.storagePath === "string" ? record.storagePath : "",
+          storage_backend: "firebase",
+          image_content_type: null,
+          image_size_bytes: null,
+          visible_people_count: null,
+          description: "",
+          confidence: "unknown",
+          analysis_status: "disabled",
+          ...(typeof record.createdAt === "string" ? { created_at: record.createdAt } : {})
+        });
+        if (error) throw new Error(`Could not import a legacy screenshot record: ${error.message}`);
+      }
+      result.screenshots.imported += 1;
+    }
+
+  }
+  return result;
+}
