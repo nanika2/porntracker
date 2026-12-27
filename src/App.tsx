@@ -987,7 +987,28 @@ function AddModal({
         </div>
         <small>Click to add or remove multiple performers (including male co-stars). Detected names from a URL are added automatically on save.</small>
       </label>
-      <label>Scene categories<select multiple size={5} value={scene.contentCategories} onChange={e => setS("contentCategories",Array.from(e.target.selectedOptions).map(option => option.value))}>{SCENE_CONTENT_CATEGORIES.map(category => <option key={category} value={category}>{category.replace(/-/g, " ")}</option>)}</select><small>Choose only categories supported by the source page; linked performers remain a separate cast list.</small></label>
+      <label>Scene categories ({scene.contentCategories.length} selected)
+        <div className="tag-row" style={{ marginTop: 6, marginBottom: 6 }}>
+          {SCENE_CONTENT_CATEGORIES.map(category => {
+            const selected = scene.contentCategories.includes(category);
+            return (
+              <button
+                key={category}
+                type="button"
+                className={selected ? "type-tab selected" : "type-tab"}
+                onClick={() => setS(
+                  "contentCategories",
+                  selected
+                    ? scene.contentCategories.filter(c => c !== category)
+                    : [...scene.contentCategories, category]
+                )}
+              >
+                {selected ? "✓ " : "+ "}{category.replace(/-/g, " ")}
+              </button>
+            );
+          })}
+        </div>
+      </label>
       <div className="two-col"><label>Duration (seconds)<input type="number" min="1" value={scene.durationSeconds} onChange={e => setS("durationSeconds",e.target.value)}/></label><label>Tags<input value={scene.genreTags} onChange={e => setS("genreTags",e.target.value)} placeholder="comma-separated tags"/></label></div>
       <label>Notes<textarea value={scene.notes} onChange={e => setS("notes",e.target.value)}/></label>
     </>}
