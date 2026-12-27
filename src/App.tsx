@@ -264,7 +264,7 @@ export default function App() {
       {loading && <div className="loading-line" />}
       {tab === "overview" && <Overview scenes={scenes} performers={performers} sessions={sessions} ratings={ratings} screenshots={screenshots} setTab={setTab}/>}
       {tab === "scenes" && <section><div className="section-head"><div><h2>Scene library</h2><p>Catalogue scenes and connect performers.</p></div><div className="searchbox"><Search size={16}/><input value={queryText} onChange={e => setQueryText(e.target.value)} placeholder="Search titles, tags, performers"/></div></div>
-        <div className="scene-grid">{filteredScenes.map(s => <SceneCard key={s.id} scene={s} performers={performers} studios={studios} ratings={ratings} sessions={sessions}
+        <div className="scene-grid">{filteredScenes.map(s => <SceneCard key={s.id} scene={s} performers={performers} studios={studios} ratings={ratings} sessions={sessions} screenshots={screenshots}
           onEdit={() => setEditingScene(s)}
           onDelete={() => { if (window.confirm(`Delete scene "${s.title}"? Linked ratings will be removed and linked sessions/screenshots will be unlinked.`)) void act(() => removeSceneAndRefs(s.id)); }}
           onRate={(v, notes) => act(() => createItem("ratings", { sceneId: s.id, overall: v, performance: null, production: null, notes }))}/>)}
@@ -290,9 +290,14 @@ export default function App() {
                   p.hairColor || null,
                   p.nationality || null,
                 ].filter(Boolean).join(" · ");
+              const sfwThumb = p.performerType !== "male"
+                ? screenshots.find(im => im.performerId === p.id && im.imageSlot === "full_body" && (im.imageRating || "sfw") === "sfw")
+                : undefined;
               return (
                 <article className="entity-card" key={p.id}>
-                  <div className="entity-icon"><Users /></div>
+                  <div className="entity-icon" style={sfwThumb ? { padding: 0, overflow: "hidden" } : undefined}>
+                    {sfwThumb ? <PrivateThumb screenshot={sfwThumb} alt={p.name} /> : <Users />}
+                  </div>
                   <div className="entity-content">
                     <h3>{p.name}</h3>
                     <p>{p.aliases || "No aliases recorded"}</p>
@@ -477,12 +482,34 @@ function Overview({
 function Stat({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: number | string }) { return <article className="stat-card"><div className="stat-top"><span>{label}</span><Icon size={18}/></div><strong>{value}</strong></article>; }
 function Empty({ title, body }: { title: string; body: string }) { return <div className="empty-state"><div className="empty-symbol"><BookOpen size={22}/></div><b>{title}</b><p>{body}</p></div>; }
 
+function PrivateThumb({ screenshot, alt }: { screenshot: Screenshot; alt: string }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    let active = true;
+    let objectUrl = "";
+    void getScreenshotImage(screenshot)
+      .then(blob => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [screenshot.id, screenshot.storagePath]);
+  if (!src) return <Camera size={18} />;
+  return <img src={src} alt={alt} style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />;
+}
+
 function SceneCard({
   scene,
   performers,
   studios,
   ratings,
   sessions,
+  screenshots,
   onEdit,
   onDelete,
   onRate
@@ -492,6 +519,7 @@ function SceneCard({
   studios: Studio[];
   ratings: Rating[];
   sessions: Session[];
+  screenshots: Screenshot[];
   onEdit: () => void;
   onDelete: () => void;
   onRate: (value: number, notes: string) => void;
@@ -500,10 +528,11 @@ function SceneCard({
   const sceneRatings = ratings.filter(r => r.sceneId === scene.id);
   const sceneSessions = sessions.filter(se => se.sceneId === scene.id);
   const sceneFaps = sceneSessions.filter(se => se.masturbated).length;
+  const sfwThumb = screenshots.find(im => im.sceneId === scene.id && (im.imageRating || "sfw") === "sfw");
   const avg = sceneRatings.length ? sceneRatings.reduce((n, r) => n + r.overall, 0) / sceneRatings.length : null;
   const cleanTags = (scene.genreTags || "").split(",").map(t => t.trim()).filter(Boolean);
   const [rating, setRating] = useState("7"); const [notes, setNotes] = useState("");
-  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster"><Film size={25}/></div><div className="check-row"><button className="icon-btn" onClick={onEdit} title="Edit scene"><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div></div><div className="scene-body"><div className="scene-meta">{studios.find(x => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{(scene.contentCategories?.length || cleanTags.length > 0) && <div className="tag-row">{(scene.contentCategories || []).map((category, idx) => <span className="tag" key={`cat-${category}-${idx}`}>{category}</span>)}{cleanTags.map((t, idx) => <span className="tag" key={`tag-${t}-${idx}`}>{t}</span>)}</div>}
+  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster" style={sfwThumb ? { padding: 0, overflow: "hidden" } : undefined}>{sfwThumb ? <PrivateThumb screenshot={sfwThumb} alt={scene.title} /> : <Film size={25}/>}</div><div className="check-row"><button className="icon-btn" onClick={onEdit} title="Edit scene"><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div></div><div className="scene-body"><div className="scene-meta">{studios.find(x => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{(scene.contentCategories?.length || cleanTags.length > 0) && <div className="tag-row">{(scene.contentCategories || []).map((category, idx) => <span className="tag" key={`cat-${category}-${idx}`}>{category}</span>)}{cleanTags.map((t, idx) => <span className="tag" key={`tag-${t}-${idx}`}>{t}</span>)}</div>}
     <div className="scene-footer"><span>{sceneSessions.length} watched · {sceneFaps} logged · {avg === null ? "Not rated" : `★ ${avg.toFixed(1)}`}</span>{scene.sourceUrl && <a href={scene.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}</div>
     <details className="rate-details"><summary>Add personal rating</summary><form onSubmit={e => { e.preventDefault(); onRate(Number(rating), notes); }}><select value={rating} onChange={e => setRating(e.target.value)}>{Array.from({length: 21}, (_, i) => i * .5).map(v => <option key={v} value={v}>{v.toFixed(1)} / 10</option>)}</select><input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes"/><button className="small-primary">Save rating</button></form></details>
   </div></article>;
@@ -759,6 +788,39 @@ function EditSceneModal({
           )}
         </div>
         {mediaError && <p className="error-text">{mediaError}</p>}
+        <div
+          tabIndex={0}
+          onPaste={e => {
+            const imgItem = Array.from(e.clipboardData.items).find(item => item.type.startsWith("image/"));
+            const file = imgItem?.getAsFile();
+            if (!file) return;
+            e.preventDefault();
+            void (async () => {
+              setBusy(true);
+              setMediaError("");
+              try {
+                if (sceneImage) await deleteScreenshot(sceneImage);
+                await uploadScreenshot(file, scene.id, { imageRating });
+                await onMediaChange();
+              } catch (err) {
+                setMediaError(message(err));
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+          style={{
+            marginTop: 8,
+            padding: "10px 12px",
+            border: "1px dashed #3a414d",
+            borderRadius: 8,
+            fontSize: 12,
+            color: "#969eac",
+            cursor: "pointer",
+          }}
+        >
+          Click here and press <strong>Cmd+V / Ctrl+V</strong> to paste a copied image ({imageRating.toUpperCase()}).
+        </div>
       </details>
       <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button></div>
     </form>

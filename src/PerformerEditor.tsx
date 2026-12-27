@@ -60,6 +60,7 @@ export default function PerformerEditor({
   const [scrapeQuery, setScrapeQuery] = useState(() => editingPerformer?.profileUrl || editingPerformer?.name || "");
   const [busy, setBusy] = useState(false);
   const [imageRating, setImageRating] = useState<ImageRating>("sfw");
+  const [pasteSlot, setPasteSlot] = useState<PerformerImageSlot>("full_body");
   const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
 
@@ -485,11 +486,68 @@ export default function PerformerEditor({
               <div className="check-row" style={{ marginTop: 8 }}>
                 <label>
                   Visibility:
-                  <select value={imageRating} onChange={e => setImageRating(e.target.value as ImageRating)}>
+                  <select value={imageRating} onChange={e => {
+                    const next = e.target.value as ImageRating;
+                    setImageRating(next);
+                    if (next === "sfw") setPasteSlot("full_body");
+                  }}>
                     <option value="sfw">SFW (Full body)</option>
                     <option value="nude">Nude (Full body + body parts)</option>
                   </select>
                 </label>
+                {imageRating === "nude" && (
+                  <label>
+                    Paste target:
+                    <select value={pasteSlot} onChange={e => setPasteSlot(e.target.value as PerformerImageSlot)}>
+                      {PERFORMER_IMAGE_SLOTS.map(s => (
+                        <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+              <div
+                tabIndex={0}
+                onPaste={e => {
+                  const imgItem = Array.from(e.clipboardData.items).find(item => item.type.startsWith("image/"));
+                  const file = imgItem?.getAsFile();
+                  if (!file) return;
+                  e.preventDefault();
+                  const targetSlot: PerformerImageSlot = imageRating === "sfw" ? "full_body" : pasteSlot;
+                  const existingImg = screenshots.find(
+                    im => im.performerId === editingPerformer.id && im.imageSlot === targetSlot && (im.imageRating || "sfw") === imageRating
+                  );
+                  void (async () => {
+                    setBusy(true);
+                    setErr("");
+                    try {
+                      if (existingImg) await deleteScreenshot(existingImg);
+                      await uploadScreenshot(file, "", {
+                        performerId: editingPerformer.id,
+                        imageRating,
+                        imageSlot: targetSlot,
+                      });
+                      if (onMediaChange) await onMediaChange();
+                      setNotice(`Pasted ${imageRating.toUpperCase()} ${targetSlot.replace(/_/g, " ")} image.`);
+                    } catch (error) {
+                      setErr(error instanceof Error ? error.message : "Paste upload failed.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  })();
+                }}
+                style={{
+                  marginTop: 8,
+                  padding: "10px 12px",
+                  border: "1px dashed #3a414d",
+                  borderRadius: 8,
+                  fontSize: 12,
+                  color: "#969eac",
+                  cursor: "pointer",
+                }}
+              >
+                Click here and press <strong>Cmd+V / Ctrl+V</strong> to paste a copied image into{" "}
+                <strong>{imageRating === "sfw" ? "SFW Full body" : `Nude ${pasteSlot.replace(/_/g, " ")}`}</strong>.
               </div>
               <div className="entity-grid" style={{ marginTop: 8 }}>
                 {(imageRating === "sfw" ? (["full_body"] as const) : PERFORMER_IMAGE_SLOTS).map((slot: PerformerImageSlot) => {
