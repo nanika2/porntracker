@@ -21,7 +21,7 @@ import type {
 import { SCENE_CONTENT_CATEGORIES } from "./types";
 
 type Tab = "overview" | "scenes" | "performers" | "studios" | "journal" | "screenshots" | "analytics";
-const blankScene = { title: "", sourceUrl: "", releaseDate: "", durationSeconds: "", studioId: "", performerIds: [] as string[], contentCategories: [] as string[], genreTags: "", notes: "" };
+const blankScene = { title: "", sourceUrl: "", releaseDate: "", durationSeconds: "", studioId: "", director: "", performerIds: [] as string[], contentCategories: [] as string[], genreTags: "", notes: "" };
 const blankPerformer = { name: "", aliases: "", profileUrl: "", notes: "" };
 const blankStudio = { name: "", website: "" };
 const Analytics = lazy(() => import("./Analytics"));
@@ -232,7 +232,7 @@ export default function App() {
   const nav: { id: Tab; label: string; icon: LucideIcon }[] = [
     { id: "overview", label: "Overview", icon: BarChart3 }, { id: "scenes", label: "Scenes", icon: Film },
     { id: "performers", label: "Performers", icon: Users }, { id: "studios", label: "Studios", icon: Clapperboard },
-    { id: "journal", label: "Journal", icon: Activity }, { id: "screenshots", label: "Screenshots", icon: Camera },
+    { id: "journal", label: "Journal", icon: Activity }, { id: "screenshots", label: "Images", icon: Camera },
     { id: "analytics", label: "Analytics", icon: Star }
   ];
 
@@ -367,11 +367,12 @@ export default function App() {
       {tab === "journal" && <Journal sessions={sessions} scenes={scenes}
         onEdit={(sessionItem: Session) => setEditingSession(sessionItem)}
         onDelete={(id: string) => { if (window.confirm("Delete this journal entry?")) void act(() => removeItem("sessions", id)); }}/>}
-      {tab === "screenshots" && <ScreenshotInbox screenshots={screenshots} scenes={scenes}
+      {tab === "screenshots" && <ScreenshotInbox screenshots={screenshots} scenes={scenes} performers={performers} studios={studios}
         onUpload={async (file: File, sceneId: string) => { await uploadScreenshot(file, sceneId); await refresh(); }}
+        onUpdateMeta={async (id: string, data: Record<string, unknown>) => { await act(() => updateItem("screenshots", id, data)); }}
         onDelete={(item: Screenshot) => void act(() => deleteScreenshot(item))}/>}
       {tab === "analytics" && <Suspense fallback={<div className="surface">Loading analytics…</div>}>
-        <Analytics sessions={sessions} ratings={ratings} scenes={scenes} performers={performers} studios={studios}/>
+        <Analytics sessions={sessions} ratings={ratings} scenes={scenes} performers={performers} studios={studios} screenshots={screenshots}/>
       </Suspense>}
     </main>
     {showPerformerModal && (
@@ -532,7 +533,7 @@ function SceneCard({
   const avg = sceneRatings.length ? sceneRatings.reduce((n, r) => n + r.overall, 0) / sceneRatings.length : null;
   const cleanTags = (scene.genreTags || "").split(",").map(t => t.trim()).filter(Boolean);
   const [rating, setRating] = useState("7"); const [notes, setNotes] = useState("");
-  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster" style={sfwThumb ? { padding: 0, overflow: "hidden" } : undefined}>{sfwThumb ? <PrivateThumb screenshot={sfwThumb} alt={scene.title} /> : <Film size={25}/>}</div><div className="check-row"><button className="icon-btn" onClick={onEdit} title="Edit scene"><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div></div><div className="scene-body"><div className="scene-meta">{studios.find(x => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{(scene.contentCategories?.length || cleanTags.length > 0) && <div className="tag-row">{(scene.contentCategories || []).map((category, idx) => <span className="tag" key={`cat-${category}-${idx}`}>{category}</span>)}{cleanTags.map((t, idx) => <span className="tag" key={`tag-${t}-${idx}`}>{t}</span>)}</div>}
+  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster" style={sfwThumb ? { padding: 0, overflow: "hidden" } : undefined}>{sfwThumb ? <PrivateThumb screenshot={sfwThumb} alt={scene.title} /> : <Film size={25}/>}</div><div className="check-row"><button className="icon-btn" onClick={onEdit} title="Edit scene"><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div></div><div className="scene-body"><div className="scene-meta">{studios.find(x => x.id === scene.studioId)?.name || "Independent"}{scene.director ? ` · Dir. ${scene.director}` : ""}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{(scene.contentCategories?.length || cleanTags.length > 0) && <div className="tag-row">{(scene.contentCategories || []).map((category, idx) => <span className="tag" key={`cat-${category}-${idx}`}>{category}</span>)}{cleanTags.map((t, idx) => <span className="tag" key={`tag-${t}-${idx}`}>{t}</span>)}</div>}
     <div className="scene-footer"><span>{sceneSessions.length} watched · {sceneFaps} logged · {avg === null ? "Not rated" : `★ ${avg.toFixed(1)}`}</span>{scene.sourceUrl && <a href={scene.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}</div>
     <details className="rate-details"><summary>Add personal rating</summary><form onSubmit={e => { e.preventDefault(); onRate(Number(rating), notes); }}><select value={rating} onChange={e => setRating(e.target.value)}>{Array.from({length: 21}, (_, i) => i * .5).map(v => <option key={v} value={v}>{v.toFixed(1)} / 10</option>)}</select><input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes"/><button className="small-primary">Save rating</button></form></details>
   </div></article>;
@@ -598,14 +599,24 @@ function Journal({
 function ScreenshotInbox({
   screenshots,
   scenes,
+  performers,
+  studios,
   onUpload,
+  onUpdateMeta,
   onDelete
 }: {
   screenshots: Screenshot[];
   scenes: Scene[];
+  performers: Performer[];
+  studios: Studio[];
   onUpload: (file: File, sceneId: string) => Promise<void>;
+  onUpdateMeta: (id: string, data: Record<string, unknown>) => Promise<void>;
   onDelete: (item: Screenshot) => void;
 }) {
+  const [groupTab, setGroupTab] = useState<"scenes" | "performers">("scenes");
+  const [showNsfw, setShowNsfw] = useState(false);
+  const [studioFilter, setStudioFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
   const [file, setFile] = useState<File | null>(null); const [sceneId, setSceneId] = useState(""); const [busy, setBusy] = useState(false); const [localError, setLocalError] = useState("");
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
   const [imageErrors, setImageErrors] = useState<Record<string, string>>({});
@@ -649,29 +660,89 @@ function ScreenshotInbox({
     }
   }
 
-  return <section><div className="section-head"><div><h2>Screenshot inbox</h2><p>Images are compressed in your browser and stored privately in Supabase Storage.</p></div></div><div className="surface upload-panel"><form onSubmit={submit} className="upload-form"><label className="file-drop"><Camera size={23}/><b>{file ? file.name : "Choose an image"}</b><span>JPG, PNG or WebP · up to 12 MiB before compression</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files?.[0] || null)}/></label><label>Link to scene<select value={sceneId} onChange={e => setSceneId(e.target.value)}><option value="">Unlinked screenshot</option>{scenes.map((s: Scene) => <option key={s.id} value={s.id}>{s.title}</option>)}</select></label><button className="primary" disabled={!file || busy}>{busy ? "Compressing and saving…" : "Save screenshot"}</button></form>{localError && <p className="error-text">{localError}</p>}<p className="helper">Each compressed image must be at most {MAX_SCREENSHOT_BYTES / 1024} KiB. Images are stored in a private bucket and loaded only when you choose to view or export them. Screenshot AI analysis is disabled; no image is sent to an external provider.</p></div>
-    <div className="screenshot-grid">{screenshots.map((im: Screenshot) => <article className="screenshot-card" key={im.id}>
-      <div className="screenshot-preview">{imageUrls[im.id]
-        ? <img src={imageUrls[im.id]} alt="Private screenshot"/>
-        : <div className="screenshot-placeholder"><Camera size={24}/><span>{im.storageBackend === "firebase" ? "Legacy Firebase image not copied to Supabase" : "Private image not loaded"}</span></div>}</div>
-      <div className="screenshot-info"><div className="scene-meta">{scenes.find((s: Scene) => s.id === im.sceneId)?.title || "Unlinked"}</div>
-        <h3>{im.visiblePeopleCount === null ? "Screenshot analysis is disabled" : `${im.visiblePeopleCount} visible person(s) — previously analysed`}</h3>
-        <p>{im.description || "No AI description available."}</p>
-        <small>{im.imageSizeBytes ? `${(im.imageSizeBytes / 1024).toFixed(0)} KiB` : "Legacy image"} · {im.analysisStatus || "unknown"}</small>
-        {im.storageBackend === "supabase" && <button className="text-button" disabled={loadingImage === im.id} onClick={() => void toggleImage(im)}>
-          {loadingImage === im.id ? "Loading image…" : imageUrls[im.id] ? "Hide image" : "Load image"}
-        </button>}
-        {imageErrors[im.id] && <p className="error-text">{imageErrors[im.id]}</p>}
-        {im.storageBackend === "firebase" && <p className="helper">This legacy record remains here, but its image stays in the original Firebase project.</p>}
-        {im.storageBackend === "supabase" && <button className="text-button danger-text" onClick={() => {
-          const confirmation = "Delete this screenshot and its private Supabase image?";
-          if (!window.confirm(confirmation)) return;
-          const url = objectUrls.current.get(im.id);
-          if (url) URL.revokeObjectURL(url);
-          objectUrls.current.delete(im.id);
-          onDelete(im);
-        }}>Delete screenshot</button>}
-      </div></article>)}{!screenshots.length && <Empty title="No screenshots" body="Upload a still when you want to add a private image."/>}</div>
+  const sceneImages = screenshots.filter(im => !im.performerId).filter(im => {
+    const sc = scenes.find(s => s.id === im.sceneId);
+    if (studioFilter && sc?.studioId !== studioFilter) return false;
+    if (tagFilter.trim() && !(sc?.genreTags || "").toLowerCase().includes(tagFilter.trim().toLowerCase())) return false;
+    return true;
+  });
+
+  const performerImages = screenshots.filter(im => Boolean(im.performerId)).filter(im => {
+    if (!showNsfw && (im.imageRating || "sfw") === "nude") return false;
+    return true;
+  });
+
+  const displayed = groupTab === "scenes" ? sceneImages : performerImages;
+
+  return <section><div className="section-head"><div><h2>Images</h2><p>Private scene screenshots and performer body-part galleries.</p></div>
+    <div className="type-tabs">
+      <button type="button" className={groupTab === "scenes" ? "type-tab selected" : "type-tab"} onClick={() => setGroupTab("scenes")}>Scenes &amp; Studios ({sceneImages.length})</button>
+      <button type="button" className={groupTab === "performers" ? "type-tab selected" : "type-tab"} onClick={() => setGroupTab("performers")}>Performers ({performerImages.length})</button>
+    </div>
+  </div>
+    {groupTab === "scenes" ? (
+      <div className="surface upload-panel">
+        <form onSubmit={submit} className="upload-form"><label className="file-drop"><Camera size={23}/><b>{file ? file.name : "Choose a scene image"}</b><span>JPG, PNG or WebP · up to 12 MiB</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files?.[0] || null)}/></label><label>Link to scene<select value={sceneId} onChange={e => setSceneId(e.target.value)}><option value="">Unlinked</option>{scenes.map((s: Scene) => <option key={s.id} value={s.id}>{s.title}</option>)}</select></label><button className="primary" disabled={!file || busy}>{busy ? "Saving…" : "Save image"}</button></form>
+        <div className="two-col" style={{ marginTop: 10 }}>
+          <label>Filter by studio<select value={studioFilter} onChange={e => setStudioFilter(e.target.value)}><option value="">All studios</option>{studios.map(st => <option key={st.id} value={st.id}>{st.name}</option>)}</select></label>
+          <label>Filter by tag<input value={tagFilter} onChange={e => setTagFilter(e.target.value)} placeholder="e.g. dp, studio" /></label>
+        </div>
+        {localError && <p className="error-text">{localError}</p>}
+      </div>
+    ) : (
+      <div className="surface upload-panel">
+        <div className="check-row">
+          <label><input type="checkbox" checked={showNsfw} onChange={e => setShowNsfw(e.target.checked)} /> Show NSFW / Nude body parts</label>
+        </div>
+        <p className="helper">Upload or paste performer images inside Edit Performer. Rate each body part (1–5 ★) below to feed into Analytics.</p>
+      </div>
+    )}
+    <div className="screenshot-grid">{displayed.map((im: Screenshot) => {
+      const sc = scenes.find(s => s.id === im.sceneId);
+      const perf = performers.find(p => p.id === im.performerId);
+      return <article className="screenshot-card" key={im.id}>
+        <div className="screenshot-preview">{imageUrls[im.id]
+          ? <img src={imageUrls[im.id]} alt="Private image"/>
+          : <div className="screenshot-placeholder"><Camera size={24}/><span>Private image not loaded</span></div>}</div>
+        <div className="screenshot-info">
+          <div className="scene-meta">
+            {groupTab === "scenes"
+              ? `${sc?.title || "Unlinked"}${sc?.studioId ? ` · ${studios.find(st => st.id === sc.studioId)?.name || ""}` : ""}`
+              : `${perf?.name || "Performer"} · ${(im.imageSlot || "full_body").replace(/_/g, " ")} · ${(im.imageRating || "sfw").toUpperCase()}`}
+          </div>
+          {groupTab === "scenes" ? (
+            <div className="check-row" style={{ margin: "6px 0" }}>
+              <label><input type="checkbox" checked={Boolean(im.cummed)} onChange={e => void onUpdateMeta(im.id, { cummed: e.target.checked })} /> Cummed</label>
+            </div>
+          ) : (
+            <div className="check-row" style={{ margin: "6px 0" }}>
+              {[1, 2, 3, 4, 5].map(star => (
+                <button
+                  key={star}
+                  type="button"
+                  className={im.starRating && im.starRating >= star ? "type-tab selected" : "type-tab"}
+                  onClick={() => void onUpdateMeta(im.id, { starRating: im.starRating === star ? null : star })}
+                >
+                  ★{star}
+                </button>
+              ))}
+            </div>
+          )}
+          <small>{im.imageSizeBytes ? `${(im.imageSizeBytes / 1024).toFixed(0)} KiB` : "Image"}</small>
+          {im.storageBackend === "supabase" && <button className="text-button" disabled={loadingImage === im.id} onClick={() => void toggleImage(im)}>
+            {loadingImage === im.id ? "Loading…" : imageUrls[im.id] ? "Hide image" : "Load image"}
+          </button>}
+          {imageErrors[im.id] && <p className="error-text">{imageErrors[im.id]}</p>}
+          {im.storageBackend === "supabase" && <button className="text-button danger-text" onClick={() => {
+            if (!window.confirm("Delete this private image?")) return;
+            const url = objectUrls.current.get(im.id);
+            if (url) URL.revokeObjectURL(url);
+            objectUrls.current.delete(im.id);
+            onDelete(im);
+          }}>Delete image</button>}
+        </div>
+      </article>;
+    })}{!displayed.length && <Empty title="No images" body={groupTab === "scenes" ? "Upload a scene image above." : "No performer images match the current filter."} />}</div>
   </section>;
 }
 
@@ -710,6 +781,7 @@ function EditSceneModal({
     releaseDate: scene.releaseDate || "",
     durationSeconds: scene.durationSeconds !== null ? String(scene.durationSeconds) : "",
     studioId: scene.studioId || "",
+    director: scene.director || "",
     performerIds: [...(scene.performerIds || [])],
     contentCategories: [...(scene.contentCategories || [])],
     genreTags: scene.genreTags || "",
@@ -736,7 +808,8 @@ function EditSceneModal({
     <form onSubmit={e => void submit(e)} className="modal-form">
       <label>Scene title<input value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required/></label>
       <label>Source URL<input type="url" value={form.sourceUrl} onChange={e => setForm({ ...form, sourceUrl: e.target.value })}/></label>
-      <div className="two-col"><label>Studio<select value={form.studioId} onChange={e => setForm({ ...form, studioId: e.target.value })}><option value="">Independent / none</option>{studios.map(s => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={form.releaseDate} onChange={e => setForm({ ...form, releaseDate: e.target.value })}/></label></div>
+      <div className="two-col"><label>Studio<select value={form.studioId} onChange={e => setForm({ ...form, studioId: e.target.value })}><option value="">Independent / none</option>{studios.map(s => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Director<input value={form.director} onChange={e => setForm({ ...form, director: e.target.value })} placeholder="Director name"/></label></div>
+      <label>Release date<input type="date" value={form.releaseDate} onChange={e => setForm({ ...form, releaseDate: e.target.value })}/></label>
       <label>Performers<select multiple size={5} value={form.performerIds} onChange={e => setForm({ ...form, performerIds: Array.from(e.target.selectedOptions).map(o => o.value) })}>{performers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <label>Scene categories<select multiple size={5} value={form.contentCategories} onChange={e => setForm({ ...form, contentCategories: Array.from(e.target.selectedOptions).map(o => o.value) })}>{SCENE_CONTENT_CATEGORIES.map(c => <option key={c} value={c}>{c.replace(/-/g, " ")}</option>)}</select></label>
       <div className="two-col"><label>Duration (seconds)<input type="number" min="1" value={form.durationSeconds} onChange={e => setForm({ ...form, durationSeconds: e.target.value })}/></label><label>Tags<input value={form.genreTags} onChange={e => setForm({ ...form, genreTags: e.target.value })}/></label></div>
@@ -1098,7 +1171,8 @@ function AddModal({
           : "Review the imported fields before saving."}
       </p>}
       <label>Scene title<input value={scene.title} onChange={e => setS("title",e.target.value)} required/></label>
-      <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label></div>
+      <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Director<input value={scene.director} onChange={e => setS("director", e.target.value)} placeholder="Director name"/></label></div>
+      <label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label>
       <label>Performers ({scene.performerIds.length} selected)
         <select
           value=""

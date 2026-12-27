@@ -104,7 +104,7 @@ export type PerformerDraft = {
 export type Studio = { id: string; name: string; website: string; createdAt: string };
 export type Scene = {
   id: string; title: string; sourceUrl: string; releaseDate: string; durationSeconds: number | null;
-  studioId: string; performerIds: string[]; contentCategories: string[]; genreTags: string; notes: string; createdAt: string;
+  studioId: string; director?: string; performerIds: string[]; contentCategories: string[]; genreTags: string; notes: string; createdAt: string;
 };
 export const SCENE_CONTENT_CATEGORIES = [
   "vaginal",
@@ -160,6 +160,7 @@ export const PERFORMER_IMAGE_SLOTS: readonly PerformerImageSlot[] = [
 
 export type Screenshot = {
   id: string; sceneId: string; performerId?: string; imageRating?: ImageRating; imageSlot?: PerformerImageSlot | "";
+  starRating?: number | null; cummed?: boolean;
   imageDocumentId?: string; imageContentType?: string | null; imageSizeBytes?: number | null;
   storagePath?: string; storageBackend?: "supabase" | "firebase" | ""; downloadUrl?: string;
   visiblePeopleCount: number | null; description: string; confidence: string;

@@ -9,7 +9,7 @@ import {
   type CategoricalSummary,
   type NumericSummary
 } from "./analyticsUtils";
-import type { Performer, Rating, Scene, Session, Studio } from "./types";
+import type { Performer, Rating, Scene, Screenshot, Session, Studio } from "./types";
 
 type AnalyticsProps = {
   sessions: Session[];
@@ -17,6 +17,7 @@ type AnalyticsProps = {
   scenes: Scene[];
   performers: Performer[];
   studios: Studio[];
+  screenshots?: Screenshot[];
 };
 
 const BodyModel3D = lazy(() => import("./BodyModel3D"));
@@ -111,7 +112,7 @@ function CategoricalCard({ summary }: { summary: CategoricalSummary }) {
   );
 }
 
-export default function Analytics({ sessions, ratings, scenes, performers, studios }: AnalyticsProps) {
+export default function Analytics({ sessions, ratings, scenes, performers, studios, screenshots = [] }: AnalyticsProps) {
   const [weightMode, setWeightMode] = useState<AnalyticsWeightMode>("appearances");
   const [show3DModel, setShow3DModel] = useState(false);
 
@@ -208,6 +209,22 @@ export default function Analytics({ sessions, ratings, scenes, performers, studi
     }
     return counts;
   }, [ratings]);
+
+  const bodyPartRatings = useMemo(() => {
+    const map = new Map<string, number[]>();
+    for (const im of screenshots) {
+      if (im.performerId && im.imageSlot && typeof im.starRating === "number") {
+        const list = map.get(im.imageSlot) || [];
+        list.push(im.starRating);
+        map.set(im.imageSlot, list);
+      }
+    }
+    return [...map.entries()].map(([slot, vals]) => ({
+      slot: slot.replace(/_/g, " "),
+      average: Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10,
+      count: vals.length,
+    }));
+  }, [screenshots]);
 
   const topPerformersChart = useMemo(
     () => report.performerRows
@@ -356,6 +373,26 @@ export default function Analytics({ sessions, ratings, scenes, performers, studi
       <div className="analytics-grid">
         {categoricalSuite.map(summary => <CategoricalCard key={summary.field} summary={summary} />)}
       </div>
+
+      {bodyPartRatings.length > 0 && (
+        <div className="surface table-surface">
+          <h3>Body-part image star ratings</h3>
+          <table>
+            <thead>
+              <tr><th>Body part</th><th>Avg stars (1–5)</th><th>Rated images</th></tr>
+            </thead>
+            <tbody>
+              {bodyPartRatings.map(row => (
+                <tr key={row.slot}>
+                  <td style={{ textTransform: "capitalize" }}>{row.slot}</td>
+                  <td>★ {row.average.toFixed(1)}</td>
+                  <td>{row.count}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <div className="section-head">
         <div>
