@@ -210,6 +210,41 @@ export default function Analytics({ sessions, ratings, scenes, performers, studi
     return counts;
   }, [ratings]);
 
+  const sessionDimensionAverages = useMemo(() => {
+    const dims: Array<{ label: string; get: (s: Session) => number | null | undefined }> = [
+      { label: "Satisfaction", get: s => s.satisfaction },
+      { label: "Performance", get: s => s.performanceRating },
+      { label: "Dirty talk", get: s => s.dirtyTalkRating },
+      { label: "Moaning", get: s => s.moaningRating },
+      { label: "Expressions", get: s => s.expressionRating },
+      { label: "Chemistry", get: s => s.chemistryRating },
+      { label: "Production", get: s => s.productionRating },
+    ];
+    return dims
+      .map(d => {
+        const vals = sessions.map(d.get).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+        return {
+          name: d.label,
+          average: vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : 0,
+          count: vals.length,
+        };
+      })
+      .filter(row => row.count > 0);
+  }, [sessions]);
+
+  const topSessionHighlights = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of sessions) {
+      for (const h of s.highlights || []) {
+        counts.set(h, (counts.get(h) || 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, 10);
+  }, [sessions]);
+
   const bodyPartRatings = useMemo(() => {
     const map = new Map<string, number[]>();
     for (const im of screenshots) {
@@ -373,6 +408,37 @@ export default function Analytics({ sessions, ratings, scenes, performers, studi
       <div className="analytics-grid">
         {categoricalSuite.map(summary => <CategoricalCard key={summary.field} summary={summary} />)}
       </div>
+
+      {(sessionDimensionAverages.length > 0 || topSessionHighlights.length > 0) && (
+        <div className="analytics-grid">
+          <ChartCard title="Performance & expression averages (1–10)">
+            {sessionDimensionAverages.length > 0 ? (
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={sessionDimensionAverages} layout="vertical" margin={{ top: 4, right: 18, bottom: 4, left: 16 }}>
+                  <CartesianGrid stroke="#303642" strokeDasharray="3 3" />
+                  <XAxis type="number" domain={[0, 10]} stroke="#969eac" tick={{ fontSize: 10 }} />
+                  <YAxis type="category" dataKey="name" width={95} stroke="#969eac" tick={{ fontSize: 10 }} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Bar dataKey="average" name="Avg / 10" fill="#e5a3be" radius={[0, 6, 6, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : <EmptyChart>Rate performance, dirty talk, moaning, or expressions when logging a session.</EmptyChart>}
+          </ChartCard>
+          <ChartCard title="Most-loved standout highlights">
+            {topSessionHighlights.length > 0 ? (
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={topSessionHighlights} layout="vertical" margin={{ top: 4, right: 18, bottom: 4, left: 16 }}>
+                  <CartesianGrid stroke="#303642" strokeDasharray="3 3" />
+                  <XAxis type="number" allowDecimals={false} stroke="#969eac" tick={{ fontSize: 10 }} />
+                  <YAxis type="category" dataKey="name" width={120} stroke="#969eac" tick={{ fontSize: 10 }} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Bar dataKey="count" name="Sessions" fill="#f1c67d" radius={[0, 6, 6, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : <EmptyChart>Pick highlight chips when logging a watch to reveal what hooks you most.</EmptyChart>}
+          </ChartCard>
+        </div>
+      )}
 
       {bodyPartRatings.length > 0 && (
         <div className="surface table-surface">

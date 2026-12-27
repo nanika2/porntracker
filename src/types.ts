@@ -139,10 +139,36 @@ export type ImportedSceneMetadata = {
   performers: ImportedPerformer[];
   tags: string[];
 };
+export const SESSION_HIGHLIGHT_TAGS = [
+  "Eye contact",
+  "Dirty talk",
+  "Moaning",
+  "Facial expressions",
+  "Enthusiasm",
+  "Chemistry",
+  "Pacing",
+  "Tease & buildup",
+  "Camera angles",
+  "Lighting",
+  "Sound design",
+  "Wardrobe",
+  "Positioning",
+  "Climax",
+] as const;
+
 export type Session = {
   id: string; sceneId: string; viewedAt: string; durationMinutes: number | null;
   masturbated: boolean; ejaculated: boolean; satisfaction: number | null;
   intentionality: number | null; notes: string;
+  performanceRating?: number | null;
+  dirtyTalkRating?: number | null;
+  moaningRating?: number | null;
+  expressionRating?: number | null;
+  chemistryRating?: number | null;
+  productionRating?: number | null;
+  peakTimestamp?: string;
+  highlights?: string[];
+  standoutNotes?: string;
 };
 export type Rating = {
   id: string; sceneId: string; overall: number; performance: number | null;
@@ -160,7 +186,8 @@ export const PERFORMER_IMAGE_SLOTS: readonly PerformerImageSlot[] = [
 ] as const;
 
 export type Screenshot = {
-  id: string; sceneId: string; performerId?: string; imageRating?: ImageRating; imageSlot?: PerformerImageSlot | "";
+  id: string; sceneId: string; sessionId?: string; frameNote?: string;
+  performerId?: string; imageRating?: ImageRating; imageSlot?: PerformerImageSlot | "";
   starRating?: number | null; cummed?: boolean;
   imageDocumentId?: string; imageContentType?: string | null; imageSizeBytes?: number | null;
   storagePath?: string; storageBackend?: "supabase" | "firebase" | ""; downloadUrl?: string;

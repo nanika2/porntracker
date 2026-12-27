@@ -107,6 +107,22 @@ export default async function handler(request: VercelRequest, response: VercelRe
     const allowedSlots = new Set(["", "full_body", "face", "tits", "ass", "pussy", "asshole"]);
     const imageSlot = typeof slotHeader === "string" && allowedSlots.has(slotHeader) ? slotHeader : "";
 
+    const sessionIdHeader = request.headers["x-afterlog-session-id"];
+    const sessionId = typeof sessionIdHeader === "string" ? sessionIdHeader.slice(0, 200) : "";
+
+    const cummedHeader = request.headers["x-afterlog-cummed"];
+    const cummed = cummedHeader === "true";
+
+    const frameNoteHeader = request.headers["x-afterlog-frame-note"];
+    let frameNote = "";
+    if (typeof frameNoteHeader === "string") {
+      try {
+        frameNote = decodeURIComponent(frameNoteHeader).slice(0, 300);
+      } catch {
+        frameNote = frameNoteHeader.slice(0, 300);
+      }
+    }
+
     const image = await readImage(request);
     if (image.length < 3 || image[0] !== 0xff || image[1] !== 0xd8 || image[2] !== 0xff) {
       throw new RequestError("The uploaded file is not a valid JPEG image.", 415);
@@ -140,6 +156,9 @@ export default async function handler(request: VercelRequest, response: VercelRe
       id,
       user_id: authData.user.id,
       scene_id: sceneId,
+      session_id: sessionId,
+      frame_note: frameNote,
+      cummed,
       performer_id: performerId,
       image_rating: imageRating,
       image_slot: imageSlot,

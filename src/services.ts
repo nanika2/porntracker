@@ -207,6 +207,30 @@ export async function updatePerformerManual(
   }
 }
 
+export async function saveSessionSafe(data: DataRecord, id?: string): Promise<{ id: string }> {
+  const baseFields = new Set([
+    "sceneId", "viewedAt", "durationMinutes", "masturbated",
+    "ejaculated", "satisfaction", "intentionality", "notes"
+  ]);
+  const write = async (payload: DataRecord) => {
+    if (id) {
+      await updateItem("sessions", id, payload);
+      return { id };
+    }
+    return createItem("sessions", payload);
+  };
+  try {
+    return await write(data);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (/column .* does not exist|schema cache/i.test(msg)) {
+      const stripped = Object.fromEntries(Object.entries(data).filter(([k]) => baseFields.has(k)));
+      return write(stripped);
+    }
+    throw err;
+  }
+}
+
 export async function removePerformerAndRefs(id: string): Promise<void> {
   const scenes = await listScenes();
   for (const scene of scenes) {
@@ -389,12 +413,21 @@ async function removeStorageObject(path: string) {
   if (error) throw error;
 }
 
+export type UploadScreenshotOptions = {
+  performerId?: string;
+  sessionId?: string;
+  cummed?: boolean;
+  frameNote?: string;
+  imageRating?: "sfw" | "nude";
+  imageSlot?: string;
+};
+
 async function uploadScreenshotBytes(
   image: Blob,
   sceneId: string,
   id?: string,
   createdAt?: string,
-  options?: { performerId?: string; imageRating?: "sfw" | "nude"; imageSlot?: string }
+  options?: UploadScreenshotOptions
 ): Promise<Screenshot> {
   const client = requireSupabase();
   const { data, error: sessionError } = await client.auth.getSession();
@@ -408,6 +441,9 @@ async function uploadScreenshotBytes(
     "X-Afterlog-Scene-Id": sceneId
   };
   if (options?.performerId) headers["X-Afterlog-Performer-Id"] = options.performerId;
+  if (options?.sessionId) headers["X-Afterlog-Session-Id"] = options.sessionId;
+  if (options?.cummed) headers["X-Afterlog-Cummed"] = "true";
+  if (options?.frameNote) headers["X-Afterlog-Frame-Note"] = encodeURIComponent(options.frameNote.slice(0, 300));
   if (options?.imageRating) headers["X-Afterlog-Image-Rating"] = options.imageRating;
   if (options?.imageSlot) headers["X-Afterlog-Image-Slot"] = options.imageSlot;
   if (id) headers["X-Afterlog-Screenshot-Id"] = id;
@@ -434,7 +470,7 @@ async function uploadScreenshotBytes(
 export async function uploadScreenshot(
   file: File,
   sceneId: string,
-  options?: { performerId?: string; imageRating?: "sfw" | "nude"; imageSlot?: string }
+  options?: UploadScreenshotOptions
 ): Promise<Screenshot> {
   const image = await compressScreenshot(file);
   return uploadScreenshotBytes(image, sceneId, undefined, undefined, options);
@@ -528,7 +564,12 @@ const importFields: Record<Exclude<TableName, "screenshots">, readonly string[]>
   ],
   studios: ["name", "website", "createdAt"],
   scenes: ["title", "sourceUrl", "releaseDate", "durationSeconds", "studioId", "director", "performerIds", "contentCategories", "genreTags", "notes", "createdAt"],
-  sessions: ["sceneId", "viewedAt", "durationMinutes", "masturbated", "ejaculated", "satisfaction", "intentionality", "notes"],
+  sessions: [
+    "sceneId", "viewedAt", "durationMinutes", "masturbated", "ejaculated",
+    "satisfaction", "intentionality", "notes", "performanceRating",
+    "dirtyTalkRating", "moaningRating", "expressionRating", "chemistryRating",
+    "productionRating", "peakTimestamp", "highlights", "standoutNotes"
+  ],
   ratings: ["sceneId", "overall", "performance", "production", "notes", "createdAt"]
 };
 

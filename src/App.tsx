@@ -17,6 +17,7 @@ import AddSceneTab from "./AddSceneTab";
 import ImagesTab from "./ImagesTab";
 import PerformerEditor from "./PerformerEditor";
 import PrivateImage, { invalidatePrivateImageCache } from "./PrivateImage";
+import SessionLoggerModal from "./SessionLoggerModal";
 import type {
   ImageRating, Performer, PerformerDraft, Rating, Scene, Screenshot, Session, Studio
 } from "./types";
@@ -25,24 +26,6 @@ import { SCENE_CONTENT_CATEGORIES } from "./types";
 type Tab = "overview" | "add-scene" | "scenes" | "performers" | "studios" | "journal" | "images" | "analytics";
 
 const Analytics = lazy(() => import("./Analytics"));
-
-type SessionForm = {
-  sceneId: string;
-  viewedAt: string;
-  durationMinutes: string;
-  masturbated: boolean;
-  ejaculated: boolean;
-  satisfaction: string;
-  intentionality: string;
-  notes: string;
-};
-
-function toLocalDateTimeInput(iso?: string): string {
-  const d = iso ? new Date(iso) : new Date();
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 function message(e: unknown) {
   if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
@@ -645,6 +628,7 @@ export default function App() {
           <Journal
             sessions={sessions}
             scenes={scenes}
+            screenshots={screenshots}
             filterSceneId={journalFilterSceneId}
             onClearFilter={() => setJournalFilterSceneId("")}
             onOpenScene={sceneId => { setSceneFilterStudioId(""); setSceneFilterPerformerId(""); setSceneQuery(scenes.find(s => s.id === sceneId)?.title || ""); setTab("scenes"); }}
@@ -726,11 +710,12 @@ export default function App() {
       )}
 
       {editingSession && (
-        <EditSessionModal
+        <SessionLoggerModal
           session={editingSession}
           scenes={scenes}
+          screenshots={screenshots}
           onClose={() => setEditingSession(null)}
-          onSave={async data => { await act(() => updateItem("sessions", editingSession.id, data), "Session updated"); }}
+          onSaved={async msg => { await refresh(); setToast(msg); }}
         />
       )}
 
@@ -743,11 +728,13 @@ export default function App() {
       )}
 
       {quickModal === "session" && (
-        <EditSessionModal
+        <SessionLoggerModal
           session={null}
           scenes={scenes}
+          screenshots={screenshots}
+          initialSceneId={journalFilterSceneId || sceneFilterStudioId ? "" : scenes[0]?.id || ""}
           onClose={() => setQuickModal(null)}
-          onSave={async data => { await act(() => createItem("sessions", data), "Session logged"); }}
+          onSaved={async msg => { await refresh(); setToast(msg); }}
         />
       )}
     </div>
@@ -953,9 +940,9 @@ function SceneCard({
 }
 
 function Journal({
-  sessions, scenes, filterSceneId, onClearFilter, onOpenScene, onEdit, onDelete
+  sessions, scenes, screenshots, filterSceneId, onClearFilter, onOpenScene, onEdit, onDelete
 }: {
-  sessions: Session[]; scenes: Scene[]; filterSceneId: string;
+  sessions: Session[]; scenes: Scene[]; screenshots: Screenshot[]; filterSceneId: string;
   onClearFilter: () => void; onOpenScene: (id: string) => void;
   onEdit: (s: Session) => void; onDelete: (id: string) => void;
 }) {
@@ -963,7 +950,7 @@ function Journal({
   return (
     <section>
       <div className="section-head">
-        <div><h2>Viewing journal</h2><p>Every watch updates scene &amp; performer appearance-weighted analytics live.</p></div>
+        <div><h2>Viewing journal</h2><p>Detailed ratings, standout highlights, peak timestamps, and favorite frames.</p></div>
         {filterSceneId && (
           <button type="button" className="filter-pill" onClick={onClearFilter}>
             Scene: {scenes.find(s => s.id === filterSceneId)?.title || "Filtered"} <X size={12} />
@@ -973,21 +960,27 @@ function Journal({
       <div className="surface table-surface">
         <table>
           <thead>
-            <tr><th>Date</th><th>Scene</th><th>Duration</th><th>Activity</th><th>Finished</th><th>Satisfaction</th><th>Intentionality</th><th>Notes</th><th></th></tr>
+            <tr><th>Date</th><th>Scene</th><th>Peak</th><th>Sat.</th><th>Perf.</th><th>Dirty talk</th><th>Moan</th><th>Face</th><th>Highlights</th><th>Frames</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             {filtered.map(s => {
               const sc = scenes.find(x => x.id === s.sceneId);
+              const frameCount = screenshots.filter(im => !im.performerId && im.sessionId === s.id).length;
               return (
                 <tr key={s.id}>
-                  <td>{new Date(s.viewedAt).toLocaleString()}</td>
+                  <td>{new Date(s.viewedAt).toLocaleDateString()}</td>
                   <td>{sc ? <button type="button" className="entity-link-btn" onClick={() => onOpenScene(sc.id)}>{sc.title}</button> : "—"}</td>
-                  <td>{s.durationMinutes ?? "—"} min</td>
-                  <td>{s.masturbated ? "Yes" : "No"}</td>
-                  <td>{s.ejaculated ? "Yes" : "No"}</td>
+                  <td>{s.peakTimestamp || "—"}</td>
                   <td>{s.satisfaction ?? "—"}</td>
-                  <td>{s.intentionality ?? "—"}</td>
-                  <td>{s.notes || "—"}</td>
+                  <td>{s.performanceRating ?? "—"}</td>
+                  <td>{s.dirtyTalkRating ?? "—"}</td>
+                  <td>{s.moaningRating ?? "—"}</td>
+                  <td>{s.expressionRating ?? "—"}</td>
+                  <td style={{ maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {(s.highlights && s.highlights.length > 0) ? s.highlights.slice(0, 3).join(", ") : (s.standoutNotes || s.notes || "—")}
+                  </td>
+                  <td>{frameCount > 0 ? `📷 ${frameCount}` : "—"}</td>
+                  <td>{s.ejaculated ? "🔥 Finish" : s.masturbated ? "Activity" : "Watched"}</td>
                   <td>
                     <div className="check-row">
                       <button className="icon-btn" title="Edit session" onClick={() => onEdit(s)}><Pencil size={14} /></button>
@@ -999,7 +992,7 @@ function Journal({
             })}
           </tbody>
         </table>
-        {!filtered.length && <Empty title="No journal entries" body="Click + Watch or + Activity on any Scene card to log instantly." />}
+        {!filtered.length && <Empty title="No journal entries" body="Click Log watch or + Activity on any Scene card to start recording." />}
       </div>
     </section>
   );
@@ -1191,49 +1184,4 @@ function EditSceneModal({
   );
 }
 
-function EditSessionModal({
-  session, scenes, onClose, onSave
-}: {
-  session: Session | null; scenes: Scene[]; onClose: () => void;
-  onSave: (data: Record<string, unknown>) => Promise<void>;
-}) {
-  const [form, setForm] = useState<SessionForm>({
-    sceneId: session?.sceneId || "",
-    viewedAt: toLocalDateTimeInput(session?.viewedAt),
-    durationMinutes: session?.durationMinutes !== null && session?.durationMinutes !== undefined ? String(session.durationMinutes) : "",
-    masturbated: session?.masturbated ?? false,
-    ejaculated: session?.ejaculated ?? false,
-    satisfaction: session?.satisfaction !== null && session?.satisfaction !== undefined ? String(session.satisfaction) : "",
-    intentionality: session?.intentionality !== null && session?.intentionality !== undefined ? String(session.intentionality) : "",
-    notes: session?.notes || "",
-  });
-  const [busy, setBusy] = useState(false);
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await onSave({
-        ...form,
-        viewedAt: form.viewedAt ? new Date(form.viewedAt).toISOString() : new Date().toISOString(),
-        durationMinutes: form.durationMinutes ? Number(form.durationMinutes) : null,
-        satisfaction: form.satisfaction ? Number(form.satisfaction) : null,
-        intentionality: form.intentionality ? Number(form.intentionality) : null,
-      });
-    } finally { setBusy(false); }
-  }
-  return (
-    <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal">
-        <div className="modal-head"><div><div className="eyebrow">{session ? "EDIT SESSION" : "LOG WATCH"}</div><h2>{session ? "Update viewing session" : "Log viewing session"}</h2></div><button className="icon-btn" onClick={onClose}><X /></button></div>
-        <form onSubmit={e => void submit(e)} className="modal-form">
-          <label>Scene<select value={form.sceneId} onChange={e => setForm({ ...form, sceneId: e.target.value })}><option value="">Unlinked session</option>{scenes.map(s => <option value={s.id} key={s.id}>{s.title}</option>)}</select></label>
-          <div className="two-col"><label>Viewed at<input type="datetime-local" value={form.viewedAt} onChange={e => setForm({ ...form, viewedAt: e.target.value })} /></label><label>Duration (minutes)<input type="number" min="0" value={form.durationMinutes} onChange={e => setForm({ ...form, durationMinutes: e.target.value })} /></label></div>
-          <div className="two-col"><label>Satisfaction (1–10)<input type="number" min="1" max="10" value={form.satisfaction} onChange={e => setForm({ ...form, satisfaction: e.target.value })} /></label><label>Intentionality (1–10)<input type="number" min="1" max="10" value={form.intentionality} onChange={e => setForm({ ...form, intentionality: e.target.value })} /></label></div>
-          <div className="check-row"><label><input type="checkbox" checked={form.masturbated} onChange={e => setForm({ ...form, masturbated: e.target.checked })} /> Activity / Masturbated</label><label><input type="checkbox" checked={form.ejaculated} onChange={e => setForm({ ...form, ejaculated: e.target.checked })} /> Finished / Ejaculated</label></div>
-          <label>Notes<textarea value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} /></label>
-          <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save session"}</button></div>
-        </form>
-      </div>
-    </div>
-  );
-}
+
