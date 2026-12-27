@@ -297,7 +297,7 @@ export async function exportUserData() {
 const importFields: Record<Exclude<TableName, "screenshots">, readonly string[]> = {
   performers: ["name", "aliases", "profileUrl", "notes", "createdAt"],
   studios: ["name", "website", "createdAt"],
-  scenes: ["title", "sourceUrl", "releaseDate", "durationSeconds", "studioId", "performerIds", "genreTags", "notes", "createdAt"],
+  scenes: ["title", "sourceUrl", "releaseDate", "durationSeconds", "studioId", "performerIds", "contentCategories", "genreTags", "notes", "createdAt"],
   sessions: ["sceneId", "viewedAt", "durationMinutes", "masturbated", "ejaculated", "satisfaction", "intentionality", "notes"],
   ratings: ["sceneId", "overall", "performance", "production", "notes", "createdAt"]
 };

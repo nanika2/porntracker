@@ -31,11 +31,25 @@ create table if not exists public.scenes (
   duration_seconds integer check (duration_seconds is null or duration_seconds between 1 and 86400),
   studio_id text not null default '',
   performer_ids text[] not null default '{}',
+  content_categories text[] not null default '{}',
   genre_tags text not null default '',
   notes text not null default '',
   created_at timestamptz not null default now(),
   check (cardinality(performer_ids) <= 40)
 );
+
+alter table public.scenes
+  add column if not exists content_categories text[] not null default '{}';
+alter table public.scenes
+  drop constraint if exists scenes_content_categories_valid;
+alter table public.scenes
+  add constraint scenes_content_categories_valid check (
+    cardinality(content_categories) <= 9
+    and content_categories <@ array[
+      'vaginal', 'anal', 'double-penetration', 'oral', 'solo',
+      'threesome', 'gangbang', 'group-scene', 'pregnancy-roleplay'
+    ]::text[]
+  );
 
 create table if not exists public.sessions (
   id text primary key default gen_random_uuid()::text,
@@ -221,7 +235,7 @@ begin
 
   insert into public.scenes (
     user_id, title, source_url, release_date, duration_seconds, studio_id,
-    performer_ids, genre_tags, notes
+    performer_ids, content_categories, genre_tags, notes
   )
   values (
     owner_id,
@@ -231,6 +245,7 @@ begin
     nullif(p_scene ->> 'durationSeconds', '')::integer,
     resolved_studio_id,
     resolved_performer_ids,
+    array(select jsonb_array_elements_text(coalesce(p_scene -> 'contentCategories', '[]'::jsonb))),
     left(coalesce(p_scene ->> 'genreTags', ''), 2000),
     left(coalesce(p_scene ->> 'notes', ''), 10000)
   )

@@ -51,6 +51,25 @@ export default function Analytics({ sessions, ratings, scenes, performers, studi
     .sort((a, b) => b.scenes - a.scenes || a.name.localeCompare(b.name))
     .slice(0, 10);
 
+  const categoryCounts = new Map<string, number>();
+  const castSizeCounts = new Map<number, number>();
+  for (const scene of scenes) {
+    for (const category of new Set(scene.contentCategories || [])) {
+      categoryCounts.set(category, (categoryCounts.get(category) || 0) + 1);
+    }
+    const creditedPerformers = new Set(scene.performerIds || []).size;
+    castSizeCounts.set(creditedPerformers, (castSizeCounts.get(creditedPerformers) || 0) + 1);
+  }
+  const topCategories = [...categoryCounts.entries()]
+    .map(([name, scenesCount]) => ({ name: name.replace(/-/g, " "), scenes: scenesCount }))
+    .sort((a, b) => b.scenes - a.scenes || a.name.localeCompare(b.name));
+  const scenesByCastSize = [...castSizeCounts.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([count, scenesCount]) => ({
+      castSize: count === 1 ? "1 credited performer" : `${count} credited performers`,
+      scenes: scenesCount
+    }));
+
   const studioNames = new Map(studios.map(studio => [studio.id, studio.name]));
   const studioCounts = new Map<string, number>();
   for (const scene of scenes) {
@@ -144,6 +163,32 @@ export default function Analytics({ sessions, ratings, scenes, performers, studi
           </ResponsiveContainer>
           : <EmptyChart>Add tags to scenes to see tag trends.</EmptyChart>}
       </ChartCard>
+      <ChartCard title="Scenes by content category">
+        {topCategories.length
+          ? <ResponsiveContainer width="100%" height={280}>
+            <BarChart data={topCategories} layout="vertical" margin={{ top: 4, right: 18, bottom: 4, left: 18 }}>
+              <CartesianGrid stroke="#303642" strokeDasharray="3 3"/>
+              <XAxis type="number" allowDecimals={false} stroke="#969eac" tick={{ fontSize: 10 }}/>
+              <YAxis type="category" dataKey="name" width={130} stroke="#969eac" tick={{ fontSize: 9 }}/>
+              <Tooltip contentStyle={chartTooltipStyle}/>
+              <Bar dataKey="scenes" name="Scenes" fill={chartColors[5]} radius={[0, 4, 4, 0]}/>
+            </BarChart>
+          </ResponsiveContainer>
+          : <EmptyChart>Choose source-supported categories on scenes to see category trends.</EmptyChart>}
+      </ChartCard>
+      <ChartCard title="Scenes by credited cast size">
+        {scenesByCastSize.length
+          ? <ResponsiveContainer width="100%" height={250}>
+            <BarChart data={scenesByCastSize} margin={{ top: 12, right: 16, bottom: 4, left: -18 }}>
+              <CartesianGrid stroke="#303642" strokeDasharray="3 3"/>
+              <XAxis dataKey="castSize" stroke="#969eac" tick={{ fontSize: 9 }}/>
+              <YAxis allowDecimals={false} stroke="#969eac" tick={{ fontSize: 10 }}/>
+              <Tooltip contentStyle={chartTooltipStyle}/>
+              <Bar dataKey="scenes" name="Scenes" fill={chartColors[4]} radius={[4, 4, 0, 0]}/>
+            </BarChart>
+          </ResponsiveContainer>
+          : <EmptyChart>Link credited performers to scenes to compare cast sizes.</EmptyChart>}
+      </ChartCard>
       <ChartCard title="Scenes by release year">
         {scenesByYear.length
           ? <ResponsiveContainer width="100%" height={250}>
@@ -196,7 +241,7 @@ export default function Analytics({ sessions, ratings, scenes, performers, studi
           : <EmptyChart>Add tags to scenes to see tag share.</EmptyChart>}
       </ChartCard>
     </div>
-    <p className="helper">Charts summarize catalogue and journal fields only. No image analysis or body measurements are used.</p>
+    <p className="helper">Cast size counts linked performer records only; it does not infer scene activity. Charts use catalogue and journal fields only. No image analysis or body measurements are used.</p>
   </section>;
 }
 

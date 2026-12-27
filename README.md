@@ -6,7 +6,7 @@ A private personal media catalogue and activity journal built with React, TypeSc
 
 - Email/password registration and sign-in.
 - Per-account scenes, performers, studios, journal entries, ratings, and analytics.
-- Site-specific search links and browser-side paste parsing for scene and performer metadata.
+- Site-specific search links and browser-side paste parsing for scene and performer metadata, including source-supported scene categories.
 - Private screenshot storage, JSON export, and a Firebase-export import flow.
 
 Metadata search opens Google only when you click a search link. Pasted text is parsed in the browser. The app does not fetch search results, send pasted page text to a provider, or scrape behind a login.
@@ -56,11 +56,13 @@ The relational tables are:
 
 Structured columns and Postgres arrays keep the fields used by analytics queryable. Avoid storing body measurements, sensitive personal traits, or inferred attributes. The app does not create anatomical or body-measurement analytics. Keep exports private; they may include personal journal entries and screenshots.
 
+Scene categories are a controlled list (`vaginal`, `anal`, `double-penetration`, `oral`, `solo`, `threesome`, `gangbang`, `group-scene`, and `pregnancy-roleplay`). They describe the scene, not an individual performer. Cast-size analytics count only performers linked to a scene; they do not infer activity from cast size. Category values are checked by the database constraint.
+
 Screenshot files are accepted as JPEG only by the server endpoint, capped at 800 KiB, and stored in a private bucket. The browser converts supported image files to JPEG first. Images are fetched only when you choose to view or export them. No image is sent to an analysis provider.
 
 ## Metadata workflow
 
-Scene search opens a Google query restricted to NaughtyBlog; performer search opens a query restricted to Babepedia. Search terms are sent to Google only when you click the link. Copy the page text into the form; supported labeled fields are parsed locally and remain editable before saving. Scene fields include title, studio, performer credits, release date, duration, and tags. Performer fields include stage name, aliases, and public profile URL.
+Scene search opens a Google query restricted to NaughtyBlog; performer search opens a query restricted to Babepedia. Search terms are sent to Google only when you click the link. Copy the page text into the form; supported labeled fields are parsed locally and remain editable before saving. Scene fields include title, studio, performer credits, release date, duration, tags, and categories. Paste `Categories:` with comma-separated values from the controlled list to preselect them. Performer fields include stage name, aliases, and public profile URL.
 
 Use source pages only when publicly accessible and respect their terms and access restrictions. Do not use alternate sources or wording to disguise content to bypass moderation.
 

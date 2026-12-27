@@ -13,9 +13,10 @@ import {
 import type {
   Performer, Studio, Scene, Session, Rating, Screenshot, ImportedSceneMetadata
 } from "./types";
+import { SCENE_CONTENT_CATEGORIES } from "./types";
 
 type Tab = "overview" | "scenes" | "performers" | "studios" | "journal" | "screenshots" | "analytics";
-const blankScene = { title: "", sourceUrl: "", releaseDate: "", durationSeconds: "", studioId: "", performerIds: [] as string[], genreTags: "", notes: "" };
+const blankScene = { title: "", sourceUrl: "", releaseDate: "", durationSeconds: "", studioId: "", performerIds: [] as string[], contentCategories: [] as string[], genreTags: "", notes: "" };
 const blankPerformer = { name: "", aliases: "", profileUrl: "", notes: "" };
 const blankStudio = { name: "", website: "" };
 const Analytics = lazy(() => import("./Analytics"));
@@ -81,6 +82,14 @@ function pastedUrl(lines: string[]): string {
     }
   }
   return "";
+}
+
+function pastedCategories(value: string): string[] {
+  const allowedCategories = new Set<string>(SCENE_CONTENT_CATEGORIES);
+  const normalized = value.split(/[,;|]/)
+    .map(category => category.trim().toLowerCase().replace(/[\s_]+/g, "-"))
+    .filter(Boolean);
+  return [...new Set(normalized.filter(category => allowedCategories.has(category)))];
 }
 
 export default function App() {
@@ -369,7 +378,7 @@ function SceneCard({
   const sceneRatings = ratings.filter((r: Rating) => r.sceneId === scene.id);
   const avg = sceneRatings.length ? sceneRatings.reduce((n: number, r: Rating) => n + r.overall, 0) / sceneRatings.length : null;
   const [rating, setRating] = useState("7"); const [notes, setNotes] = useState("");
-  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster"><Film size={25}/></div><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div><div className="scene-body"><div className="scene-meta">{studios.find((x: Studio) => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{scene.genreTags && <div className="tag-row">{scene.genreTags.split(",").map((t: string) => <span className="tag" key={t}>{t.trim()}</span>)}</div>}
+  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster"><Film size={25}/></div><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div><div className="scene-body"><div className="scene-meta">{studios.find((x: Studio) => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{(scene.contentCategories?.length || scene.genreTags) && <div className="tag-row">{(scene.contentCategories || []).map((category: string) => <span className="tag" key={category}>{category}</span>)}{scene.genreTags?.split(",").map((t: string) => <span className="tag" key={t}>{t.trim()}</span>)}</div>}
     <div className="scene-footer"><span>{avg === null ? "Not rated" : `★ ${avg.toFixed(1)} · ${sceneRatings.length} rating(s)`}</span>{scene.sourceUrl && <a href={scene.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}</div>
     <details className="rate-details"><summary>Add personal rating</summary><form onSubmit={e => { e.preventDefault(); onRate(Number(rating), notes); }}><select value={rating} onChange={e => setRating(e.target.value)}>{Array.from({length: 21}, (_, i) => i * .5).map(v => <option key={v} value={v}>{v.toFixed(1)} / 10</option>)}</select><input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes"/><button className="small-primary">Save rating</button></form></details>
   </div></article>;
@@ -595,9 +604,10 @@ function AddModal({
       .split(/[,;|]/).map(value => value.trim()).filter(Boolean).slice(0, 40);
     const tags = pastedField(lines, "tags|genres|genre")
       .split(/[,;|]/).map(value => value.trim()).filter(Boolean).slice(0, 30);
+    const categories = pastedCategories(pastedField(lines, "categories|scene categories"));
     const releaseDate = pastedDate(pastedField(lines, "release date|released|date published|date"));
     const durationSeconds = pastedDuration(pastedField(lines, "duration|length|runtime|run time"));
-    const hasMetadata = Boolean(pastedTitle || studioName || performerNames.length || tags.length || releaseDate || durationSeconds);
+    const hasMetadata = Boolean(pastedTitle || studioName || performerNames.length || tags.length || categories.length || releaseDate || durationSeconds);
     if (!hasMetadata) {
       setImportError("No scene fields recognized. Try labeled lines such as Title:, Studio:, Performers:, Release date:, Duration:, and Tags:.");
       setPasteMessage("");
@@ -612,6 +622,7 @@ function AddModal({
       tags
     };
     applyImportedMetadata(metadata);
+    if (categories.length) setScene(old => ({ ...old, contentCategories: categories }));
     setImportError("");
     setPasteMessage("Fields filled from your pasted text. Review them before saving.");
   }
@@ -655,7 +666,7 @@ function AddModal({
         setScenePasteText(e.target.value);
         setImportError("");
         setPasteMessage("");
-      }} placeholder={"Title: ...\nStudio: ...\nPerformers: ...\nRelease date: ...\nDuration: ...\nTags: ..."} maxLength={50000}/></label>
+      }} placeholder={"Title: ...\nStudio: ...\nPerformers: ...\nRelease date: ...\nDuration: ...\nTags: ...\nCategories: vaginal, anal, threesome"} maxLength={50000}/></label>
       <button type="button" className="secondary" onClick={parseScenePaste}>Fill fields from pasted text</button>
       {importError && <p className="error-text">{importError}</p>}
       {pasteMessage && <p className="helper">{pasteMessage}</p>}
@@ -669,6 +680,7 @@ function AddModal({
       <label>Scene title<input value={scene.title} onChange={e => setS("title",e.target.value)} required/></label>
       <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label></div>
       <label>Performers<select multiple size={4} value={scene.performerIds} onChange={e => setS("performerIds",Array.from(e.target.selectedOptions).map(o => o.value))}>{performers.map((p: Performer) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><small>Use Cmd/Ctrl to select existing performers. Detected names are added on save.</small></label>
+      <label>Scene categories<select multiple size={5} value={scene.contentCategories} onChange={e => setS("contentCategories",Array.from(e.target.selectedOptions).map(option => option.value))}>{SCENE_CONTENT_CATEGORIES.map(category => <option key={category} value={category}>{category.replace(/-/g, " ")}</option>)}</select><small>Choose only categories supported by the source page; linked performers remain a separate cast list.</small></label>
       <div className="two-col"><label>Duration (seconds)<input type="number" min="1" value={scene.durationSeconds} onChange={e => setS("durationSeconds",e.target.value)}/></label><label>Tags<input value={scene.genreTags} onChange={e => setS("genreTags",e.target.value)} placeholder="comma-separated tags"/></label></div>
       <label>Notes<textarea value={scene.notes} onChange={e => setS("notes",e.target.value)}/></label>
     </>}
