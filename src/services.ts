@@ -113,9 +113,28 @@ export async function upsertPerformerByAlias(draft: PerformerDraft): Promise<Per
   const { data, error } = await requireSupabase().rpc("upsert_performer_by_alias", {
     p_performer: normalizedDraft
   });
+  if (!error && isRecord(data)) {
+    return fromDatabaseRecord<Performer>(data);
+  }
+  // Fallback if 20261227000000_performer_profiles_and_dedup.sql hasn't been run in Supabase yet
+  if (error && /upsert_performer_by_alias|function .* does not exist|404/i.test(error.message || "")) {
+    const created = await createItem("performers", {
+      name: normalizedDraft.name,
+      aliases: normalizedDraft.aliases,
+      profileUrl: normalizedDraft.profileUrl,
+      notes: normalizedDraft.notes,
+    });
+    return {
+      id: created.id,
+      name: normalizedDraft.name,
+      aliases: normalizedDraft.aliases,
+      profileUrl: normalizedDraft.profileUrl,
+      notes: normalizedDraft.notes,
+      createdAt: new Date().toISOString(),
+    };
+  }
   if (error) throw error;
-  if (!isRecord(data)) throw new Error("Supabase returned an invalid performer record.");
-  return fromDatabaseRecord<Performer>(data);
+  throw new Error("Supabase returned an invalid performer record.");
 }
 
 const MANUAL_TRACKED_FIELDS: ReadonlyArray<keyof PerformerDraft> = [
