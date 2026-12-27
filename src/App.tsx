@@ -964,7 +964,29 @@ function AddModal({
       </p>}
       <label>Scene title<input value={scene.title} onChange={e => setS("title",e.target.value)} required/></label>
       <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label></div>
-      <label>Performers<select multiple size={4} value={scene.performerIds} onChange={e => setS("performerIds",Array.from(e.target.selectedOptions).map(o => o.value))}>{performers.map((p: Performer) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><small>Use Cmd/Ctrl to select existing performers. Detected names are added on save.</small></label>
+      <label>Performers ({scene.performerIds.length} selected)
+        <div className="tag-row" style={{ marginTop: 6, marginBottom: 6 }}>
+          {performers.map((p: Performer) => {
+            const selected = scene.performerIds.includes(p.id);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={selected ? "type-tab selected" : "type-tab"}
+                onClick={() => setS(
+                  "performerIds",
+                  selected
+                    ? scene.performerIds.filter(id => id !== p.id)
+                    : [...scene.performerIds, p.id]
+                )}
+              >
+                {selected ? "✓ " : "+ "}{p.name}
+              </button>
+            );
+          })}
+        </div>
+        <small>Click to add or remove multiple performers (including male co-stars). Detected names from a URL are added automatically on save.</small>
+      </label>
       <label>Scene categories<select multiple size={5} value={scene.contentCategories} onChange={e => setS("contentCategories",Array.from(e.target.selectedOptions).map(option => option.value))}>{SCENE_CONTENT_CATEGORIES.map(category => <option key={category} value={category}>{category.replace(/-/g, " ")}</option>)}</select><small>Choose only categories supported by the source page; linked performers remain a separate cast list.</small></label>
       <div className="two-col"><label>Duration (seconds)<input type="number" min="1" value={scene.durationSeconds} onChange={e => setS("durationSeconds",e.target.value)}/></label><label>Tags<input value={scene.genreTags} onChange={e => setS("genreTags",e.target.value)} placeholder="comma-separated tags"/></label></div>
       <label>Notes<textarea value={scene.notes} onChange={e => setS("notes",e.target.value)}/></label>
