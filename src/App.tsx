@@ -920,22 +920,38 @@ function AddModal({
       setPasteMessage("");
       return;
     }
-    const pastedTitle = pastedField(lines, "title|scene title|name");
+    const fullText = lines.join("\n");
+    const loweredText = fullText.toLowerCase();
+
+    const pastedTitle = pastedField(lines, "title|scene title|name") || lines[0]?.slice(0, 180) || "";
     const title = pastedTitle || scene.title.trim();
-    const studioName = pastedField(lines, "studio|site|producer");
-    const performerNames = pastedField(lines, "performers|performer|actors|models|cast")
+    const labeledStudio = pastedField(lines, "studio|site|producer");
+    const matchedSavedStudio = studios.find(st => loweredText.includes(st.name.toLowerCase()));
+    const studioName = labeledStudio || matchedSavedStudio?.name || "";
+
+    const labeledPerformers = pastedField(lines, "performers|performer|actors|models|cast")
       .split(/[,;|]/).map(value => value.trim()).filter(Boolean).slice(0, 40);
+    const matchedSavedPerformers = performers
+      .filter(p => {
+        const names = [p.name, ...(p.aliases ? p.aliases.split(",") : [])].map(n => n.trim().toLowerCase()).filter(Boolean);
+        return names.some(n => n.length >= 3 && loweredText.includes(n));
+      })
+      .map(p => p.name);
+    const performerNames = [...new Set([...labeledPerformers, ...matchedSavedPerformers])].slice(0, 40);
+
     const tags = pastedField(lines, "tags|genres|genre")
       .split(/[,;|]/).map(value => value.trim()).filter(Boolean).slice(0, 30);
-    const categories = pastedCategories(pastedField(lines, "categories|scene categories"));
-    const releaseDate = pastedDate(pastedField(lines, "release date|released|date published|date"));
-    const durationSeconds = pastedDuration(pastedField(lines, "duration|length|runtime|run time"));
-    const hasMetadata = Boolean(pastedTitle || studioName || performerNames.length || tags.length || categories.length || releaseDate || durationSeconds);
-    if (!hasMetadata) {
-      setImportError("No scene fields recognized. Try labeled lines such as Title:, Studio:, Performers:, Release date:, Duration:, and Tags:.");
-      setPasteMessage("");
-      return;
-    }
+
+    const labeledCategories = pastedCategories(pastedField(lines, "categories|scene categories"));
+    const inferredCategories = SCENE_CONTENT_CATEGORIES.filter(cat =>
+      loweredText.includes(cat.replace(/-/g, " ")) || (cat === "double-penetration" && /\bdp\b/i.test(fullText))
+    );
+    const categories = [...new Set([...labeledCategories, ...inferredCategories])];
+
+    const releaseDate = pastedDate(pastedField(lines, "release date|released|date published|date") || fullText);
+    const durationSeconds = pastedDuration(pastedField(lines, "duration|length|runtime|run time") || fullText);
+    const detectedUrl = pastedUrl(lines);
+
     const metadata: ImportedSceneMetadata = {
       title,
       releaseDate,
@@ -944,10 +960,10 @@ function AddModal({
       performers: performerNames.map(name => ({ name: name.slice(0, 180), aliases: "", profileUrl: "" })),
       tags
     };
-    applyImportedMetadata(metadata);
+    applyImportedMetadata(metadata, detectedUrl || scene.sourceUrl);
     if (categories.length) setScene(old => ({ ...old, contentCategories: categories }));
     setImportError("");
-    setPasteMessage("Fields filled from your pasted text. Review them before saving.");
+    setPasteMessage("Fields filled from pasted text (worked with or without labels). Review before saving.");
   }
   function parsePerformerPaste() {
     const lines = pastedLines(performerPasteText);
@@ -1022,6 +1038,20 @@ function AddModal({
       <label>Scene title<input value={scene.title} onChange={e => setS("title",e.target.value)} required/></label>
       <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label></div>
       <label>Performers ({scene.performerIds.length} selected)
+        <select
+          value=""
+          onChange={e => {
+            const id = e.target.value;
+            if (id && !scene.performerIds.includes(id)) {
+              setS("performerIds", [...scene.performerIds, id]);
+            }
+          }}
+        >
+          <option value="">+ Quick-add saved performer…</option>
+          {performers.filter((p: Performer) => !scene.performerIds.includes(p.id)).map((p: Performer) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </select>
         <div className="tag-row" style={{ marginTop: 6, marginBottom: 6 }}>
           {performers.map((p: Performer) => {
             const selected = scene.performerIds.includes(p.id);
@@ -1042,7 +1072,7 @@ function AddModal({
             );
           })}
         </div>
-        <small>Click to add or remove multiple performers (including male co-stars). Detected names from a URL are added automatically on save.</small>
+        <small>Use the dropdown or click chips to add/remove multiple performers (including male co-stars).</small>
       </label>
       <label>Scene categories ({scene.contentCategories.length} selected)
         <div className="tag-row" style={{ marginTop: 6, marginBottom: 6 }}>
