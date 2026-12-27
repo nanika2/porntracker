@@ -88,6 +88,25 @@ export default async function handler(request: VercelRequest, response: VercelRe
       if (!scene) throw new RequestError("The selected scene is not in your account.", 400);
     }
 
+    const performerIdHeader = request.headers["x-afterlog-performer-id"];
+    const performerId = typeof performerIdHeader === "string" ? performerIdHeader : "";
+    if (performerId) {
+      const { data: perf, error: perfError } = await userClient
+        .from("performers")
+        .select("id")
+        .eq("id", performerId)
+        .maybeSingle();
+      if (perfError) throw perfError;
+      if (!perf) throw new RequestError("The selected performer is not in your account.", 400);
+    }
+
+    const ratingHeader = request.headers["x-afterlog-image-rating"];
+    const imageRating = ratingHeader === "nude" ? "nude" : "sfw";
+
+    const slotHeader = request.headers["x-afterlog-image-slot"];
+    const allowedSlots = new Set(["", "face", "tits", "ass", "pussy", "asshole"]);
+    const imageSlot = typeof slotHeader === "string" && allowedSlots.has(slotHeader) ? slotHeader : "";
+
     const image = await readImage(request);
     if (image.length < 3 || image[0] !== 0xff || image[1] !== 0xd8 || image[2] !== 0xff) {
       throw new RequestError("The uploaded file is not a valid JPEG image.", 415);
@@ -121,6 +140,9 @@ export default async function handler(request: VercelRequest, response: VercelRe
       id,
       user_id: authData.user.id,
       scene_id: sceneId,
+      performer_id: performerId,
+      image_rating: imageRating,
+      image_slot: imageSlot,
       storage_path: storagePath,
       storage_backend: "supabase",
       image_content_type: "image/jpeg",

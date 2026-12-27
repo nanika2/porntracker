@@ -9,11 +9,14 @@ import {
   parsePerformerMetadataText,
   performerToDraft,
 } from "./performerUtils";
-import type { Performer, PerformerDraft, PerformerType } from "./types";
+import { PERFORMER_IMAGE_SLOTS, type ImageRating, type Performer, type PerformerDraft, type PerformerImageSlot, type PerformerType, type Screenshot } from "./types";
+import { deleteScreenshot, uploadScreenshot } from "./services";
 
 type Props = {
   existingPerformers: Performer[];
   editingPerformer: Performer | null;
+  screenshots?: Screenshot[];
+  onMediaChange?: () => Promise<void>;
   onClose: () => void;
   onSaveNew: (draft: PerformerDraft) => Promise<void>;
   onSaveEdit: (id: string, draft: PerformerDraft, existing: Performer) => Promise<void>;
@@ -40,6 +43,8 @@ function nullableText(raw: string): string | null {
 export default function PerformerEditor({
   existingPerformers,
   editingPerformer,
+  screenshots = [],
+  onMediaChange,
   onClose,
   onSaveNew,
   onSaveEdit,
@@ -54,6 +59,7 @@ export default function PerformerEditor({
   const [bridgeToken, setBridgeToken] = useState("");
   const [scrapeQuery, setScrapeQuery] = useState(() => editingPerformer?.profileUrl || editingPerformer?.name || "");
   const [busy, setBusy] = useState(false);
+  const [imageRating, setImageRating] = useState<ImageRating>("sfw");
   const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
 
@@ -472,6 +478,88 @@ export default function PerformerEditor({
             Notes
             <textarea value={draft.notes} onChange={e => setDraft({ ...draft, notes: e.target.value })} />
           </label>
+
+          {editingPerformer && !isMale && (
+            <details className="rate-details">
+              <summary>Private cropped images (SFW / Nude · Face, Tits, Ass, Pussy, Asshole)</summary>
+              <div className="check-row" style={{ marginTop: 8 }}>
+                <label>
+                  Visibility:
+                  <select value={imageRating} onChange={e => setImageRating(e.target.value as ImageRating)}>
+                    <option value="sfw">SFW</option>
+                    <option value="nude">Nude</option>
+                  </select>
+                </label>
+              </div>
+              <div className="entity-grid" style={{ marginTop: 8 }}>
+                {PERFORMER_IMAGE_SLOTS.map((slot: PerformerImageSlot) => {
+                  const existingImg = screenshots.find(
+                    im => im.performerId === editingPerformer.id && im.imageSlot === slot
+                  );
+                  return (
+                    <div className="entity-card" key={slot}>
+                      <div className="entity-content">
+                        <strong style={{ textTransform: "capitalize" }}>{slot}</strong>
+                        <small>{existingImg ? `${(existingImg.imageRating || "sfw").toUpperCase()} · uploaded` : "No image"}</small>
+                      </div>
+                      <div className="check-row">
+                        <label className="secondary" style={{ cursor: "pointer", padding: "4px 8px", borderRadius: 6 }}>
+                          {existingImg ? "Replace" : "Upload"}
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            hidden
+                            onChange={e => {
+                              const file = e.target.files?.[0];
+                              e.currentTarget.value = "";
+                              if (!file) return;
+                              void (async () => {
+                                setBusy(true);
+                                setErr("");
+                                try {
+                                  if (existingImg) await deleteScreenshot(existingImg);
+                                  await uploadScreenshot(file, "", {
+                                    performerId: editingPerformer.id,
+                                    imageRating,
+                                    imageSlot: slot,
+                                  });
+                                  if (onMediaChange) await onMediaChange();
+                                  setNotice(`Uploaded ${imageRating.toUpperCase()} ${slot} image.`);
+                                } catch (error) {
+                                  setErr(error instanceof Error ? error.message : "Upload failed.");
+                                } finally {
+                                  setBusy(false);
+                                }
+                              })();
+                            }}
+                          />
+                        </label>
+                        {existingImg && (
+                          <button
+                            type="button"
+                            className="text-button danger-text"
+                            onClick={() => {
+                              void (async () => {
+                                setBusy(true);
+                                try {
+                                  await deleteScreenshot(existingImg);
+                                  if (onMediaChange) await onMediaChange();
+                                } finally {
+                                  setBusy(false);
+                                }
+                              })();
+                            }}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
+          )}
 
           <p className="helper">
             Missing fields ({missingFields.length}): {missingFields.length ? missingFields.join(", ") : "none"}.

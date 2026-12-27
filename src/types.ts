@@ -147,8 +147,19 @@ export type Rating = {
   id: string; sceneId: string; overall: number; performance: number | null;
   production: number | null; notes: string; createdAt: string;
 };
+export type ImageRating = "sfw" | "nude";
+export type PerformerImageSlot = "face" | "tits" | "ass" | "pussy" | "asshole";
+export const PERFORMER_IMAGE_SLOTS: readonly PerformerImageSlot[] = [
+  "face",
+  "tits",
+  "ass",
+  "pussy",
+  "asshole",
+] as const;
+
 export type Screenshot = {
-  id: string; sceneId: string; imageDocumentId?: string; imageContentType?: string | null; imageSizeBytes?: number | null;
+  id: string; sceneId: string; performerId?: string; imageRating?: ImageRating; imageSlot?: PerformerImageSlot | "";
+  imageDocumentId?: string; imageContentType?: string | null; imageSizeBytes?: number | null;
   storagePath?: string; storageBackend?: "supabase" | "firebase" | ""; downloadUrl?: string;
   visiblePeopleCount: number | null; description: string; confidence: string;
   analysisStatus: string; createdAt: string;

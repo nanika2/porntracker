@@ -305,7 +305,8 @@ async function uploadScreenshotBytes(
   image: Blob,
   sceneId: string,
   id?: string,
-  createdAt?: string
+  createdAt?: string,
+  options?: { performerId?: string; imageRating?: "sfw" | "nude"; imageSlot?: string }
 ): Promise<Screenshot> {
   const client = requireSupabase();
   const { data, error: sessionError } = await client.auth.getSession();
@@ -318,6 +319,9 @@ async function uploadScreenshotBytes(
     "Content-Type": "image/jpeg",
     "X-Afterlog-Scene-Id": sceneId
   };
+  if (options?.performerId) headers["X-Afterlog-Performer-Id"] = options.performerId;
+  if (options?.imageRating) headers["X-Afterlog-Image-Rating"] = options.imageRating;
+  if (options?.imageSlot) headers["X-Afterlog-Image-Slot"] = options.imageSlot;
   if (id) headers["X-Afterlog-Screenshot-Id"] = id;
   if (createdAt) headers["X-Afterlog-Created-At"] = createdAt;
   const response = await fetch("/api/screenshots", { method: "POST", headers, body: image });
@@ -339,9 +343,13 @@ async function uploadScreenshotBytes(
   return fromDatabaseRecord<Screenshot>(result.screenshot);
 }
 
-export async function uploadScreenshot(file: File, sceneId: string): Promise<Screenshot> {
+export async function uploadScreenshot(
+  file: File,
+  sceneId: string,
+  options?: { performerId?: string; imageRating?: "sfw" | "nude"; imageSlot?: string }
+): Promise<Screenshot> {
   const image = await compressScreenshot(file);
-  return uploadScreenshotBytes(image, sceneId);
+  return uploadScreenshotBytes(image, sceneId, undefined, undefined, options);
 }
 
 export async function getScreenshotImage(screenshot: Screenshot): Promise<Blob> {

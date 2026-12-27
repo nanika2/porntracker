@@ -16,7 +16,7 @@ import {
 import PerformerEditor from "./PerformerEditor";
 import { normalizeAliases, parsePerformerMetadataText } from "./performerUtils";
 import type {
-  Performer, PerformerDraft, Studio, Scene, Session, Rating, Screenshot, ImportedSceneMetadata
+  Performer, PerformerDraft, Studio, Scene, Session, Rating, Screenshot, ImportedSceneMetadata, ImageRating
 } from "./types";
 import { SCENE_CONTENT_CATEGORIES } from "./types";
 
@@ -373,6 +373,8 @@ export default function App() {
       <PerformerEditor
         existingPerformers={performers}
         editingPerformer={editingPerformer}
+        screenshots={screenshots}
+        onMediaChange={refresh}
         onClose={() => { setShowPerformerModal(false); setEditingPerformer(null); }}
         onSaveNew={async (draft: PerformerDraft) => {
           await upsertPerformerByAlias(draft);
@@ -389,6 +391,8 @@ export default function App() {
         scene={editingScene}
         performers={performers}
         studios={studios}
+        screenshots={screenshots}
+        onMediaChange={refresh}
         onClose={() => setEditingScene(null)}
         onSave={async (data) => { await act(() => updateItem("scenes", editingScene.id, data)); }}
       />
@@ -661,11 +665,13 @@ function toLocalDateTimeInput(iso?: string): string {
 }
 
 function EditSceneModal({
-  scene, performers, studios, onClose, onSave
+  scene, performers, studios, screenshots, onMediaChange, onClose, onSave
 }: {
   scene: Scene;
   performers: Performer[];
   studios: Studio[];
+  screenshots: Screenshot[];
+  onMediaChange: () => Promise<void>;
   onClose: () => void;
   onSave: (data: Record<string, unknown>) => Promise<void>;
 }) {
@@ -680,7 +686,10 @@ function EditSceneModal({
     genreTags: scene.genreTags || "",
     notes: scene.notes || "",
   });
+  const [imageRating, setImageRating] = useState<ImageRating>("sfw");
+  const [mediaError, setMediaError] = useState("");
   const [busy, setBusy] = useState(false);
+  const sceneImage = screenshots.find(im => im.sceneId === scene.id);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!form.title.trim()) return;
@@ -703,6 +712,54 @@ function EditSceneModal({
       <label>Scene categories<select multiple size={5} value={form.contentCategories} onChange={e => setForm({ ...form, contentCategories: Array.from(e.target.selectedOptions).map(o => o.value) })}>{SCENE_CONTENT_CATEGORIES.map(c => <option key={c} value={c}>{c.replace(/-/g, " ")}</option>)}</select></label>
       <div className="two-col"><label>Duration (seconds)<input type="number" min="1" value={form.durationSeconds} onChange={e => setForm({ ...form, durationSeconds: e.target.value })}/></label><label>Tags<input value={form.genreTags} onChange={e => setForm({ ...form, genreTags: e.target.value })}/></label></div>
       <label>Notes<textarea value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}/></label>
+      <details className="rate-details">
+        <summary>Scene image (max 1 · {sceneImage ? `${(sceneImage.imageRating || "sfw").toUpperCase()} uploaded` : "none"})</summary>
+        <div className="check-row" style={{ marginTop: 8 }}>
+          <label>
+            Visibility:
+            <select value={imageRating} onChange={e => setImageRating(e.target.value as ImageRating)}>
+              <option value="sfw">SFW</option>
+              <option value="nude">Nude</option>
+            </select>
+          </label>
+          <label className="secondary" style={{ cursor: "pointer", padding: "4px 8px", borderRadius: 6 }}>
+            {sceneImage ? "Replace image" : "Upload image"}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              hidden
+              onChange={e => {
+                const file = e.target.files?.[0];
+                e.currentTarget.value = "";
+                if (!file) return;
+                void (async () => {
+                  setBusy(true);
+                  setMediaError("");
+                  try {
+                    if (sceneImage) await deleteScreenshot(sceneImage);
+                    await uploadScreenshot(file, scene.id, { imageRating });
+                    await onMediaChange();
+                  } catch (err) {
+                    setMediaError(message(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                })();
+              }}
+            />
+          </label>
+          {sceneImage && (
+            <button type="button" className="text-button danger-text" onClick={() => {
+              void (async () => {
+                setBusy(true);
+                try { await deleteScreenshot(sceneImage); await onMediaChange(); }
+                finally { setBusy(false); }
+              })();
+            }}>Remove</button>
+          )}
+        </div>
+        {mediaError && <p className="error-text">{mediaError}</p>}
+      </details>
       <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button></div>
     </form>
   </div></div>;
