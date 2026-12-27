@@ -148,7 +148,7 @@ export function parseBodyMeasurements(raw: string | null | undefined): {
 } | null {
   const text = cleanText(raw, 120);
   if (!text) return null;
-  const m = text.match(/\b(\d{2,3}(?:\.\d+)?)\s*([A-Za-z]{1,4})?\s*[-/x×]\s*(\d{2,3}(?:\.\d+)?)\s*[-/x×]\s*(\d{2,3}(?:\.\d+)?)(?:\s*(cm|in|inch|inches|"))?/i);
+  const m = text.match(/\b(\d{2,3}(?:\.\d+)?)\s*([A-Za-z]{1,4})?\s*[-–—/x×]\s*(\d{2,3}(?:\.\d+)?)\s*[-–—/x×]\s*(\d{2,3}(?:\.\d+)?)(?:\s*(cm|in|inch|inches|"))?/i);
   if (!m) return null;
   const v1 = Number(m[1]);
   const embCup = m[2] && !["CM", "IN", "LB", "KG"].includes(m[2].toUpperCase()) ? m[2].toUpperCase() : null;
@@ -186,7 +186,8 @@ export function parseCupInfo(raw: string | null | undefined): {
   breastType: "natural" | "enhanced" | null;
   sizeCategory: string | null;
 } | null {
-  const text = cleanText(raw, 120);
+  const cleanedRaw = cleanText(raw, 120)?.replace(/\bshow conversions\b/gi, "").replace(/\s+/g, " ").trim() ?? null;
+  const text = cleanedRaw;
   if (!text) return null;
   const lowered = text.toLowerCase();
   const breastType: "natural" | "enhanced" | null = /\b(natural|real)\b/.test(lowered)
@@ -416,6 +417,14 @@ export function parsePerformerMetadataText(
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+    if (i === 0 && !draft.name) {
+      const bioMatch = line.match(/^(.+?)\s+Biography$/i);
+      if (bioMatch?.[1]) {
+        draft.name = cleanText(bioMatch[1], 180) || "";
+        recordSource(draft.fieldSources, "name", line, "manual_paste", sourceUrl, now, "labeled_text");
+        continue;
+      }
+    }
     const match = line.match(/^([A-Za-z][A-Za-z0-9 /\-.]{0,35})\s*[:\-–]\s*(.+)$/);
     let label = "";
     let val = "";
@@ -446,9 +455,10 @@ export function parsePerformerMetadataText(
       draft.ethnicity = cleanText(val, 120);
       recordSource(draft.fieldSources, "ethnicity", val, "manual_paste", sourceUrl, now, "labeled_text");
     } else if (["nationality", "country"].includes(label)) {
-      draft.nationality = cleanText(val, 120);
+      const natClean = val.replace(/[()]/g, "").replace(/\s*,\s*/g, ", ").replace(/\s+/g, " ").trim();
+      draft.nationality = cleanText(natClean, 120);
       recordSource(draft.fieldSources, "nationality", val, "manual_paste", sourceUrl, now, "labeled_text");
-    } else if (["tags", "categories", "genres"].includes(label)) {
+    } else if (["tags", "categories", "genres", "solo", "girl/girl", "boy/girl", "special"].includes(label)) {
       draft.tags = normalizeTags([...draft.tags, val]);
       recordSource(draft.fieldSources, "tags", val, "manual_paste", sourceUrl, now, "labeled_text");
     } else if (["penis size", "dick size", "cock size", "member size", "length", "size"].includes(label)) {
@@ -488,14 +498,14 @@ export function parsePerformerMetadataText(
             recordSource(draft.fieldSources, "cupSize", draft.cupRaw, "manual_paste", sourceUrl, now, "labeled_text");
           }
         }
-      } else if (["bra size", "bra/cup size", "cup size", "breast size", "boobs"].includes(label)) {
+      } else if (["bra size", "bra/cup size", "cup size", "breast size", "boobs", "breast type"].includes(label)) {
         const cup = parseCupInfo(val);
         if (cup) {
           draft.cupBand = cup.band ?? draft.cupBand;
           draft.cupSize = cup.cup ?? draft.cupSize;
           draft.breastType = cup.breastType ?? draft.breastType;
           draft.breastSizeCategory = cup.sizeCategory ?? draft.breastSizeCategory;
-          draft.cupRaw = cup.raw;
+          if (!draft.cupRaw || cup.cup) draft.cupRaw = cup.raw;
           recordSource(draft.fieldSources, "cupSize", val, "manual_paste", sourceUrl, now, "labeled_text");
         }
       } else if (["hair color", "hair colour", "hair"].includes(label)) {
