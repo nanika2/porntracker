@@ -7,3 +7,6 @@ functions/lib/
 .firebaserc
 firebase-debug.log
 firestore-debug.log
+__pycache__/
+*.py[cod]
+backend/data/

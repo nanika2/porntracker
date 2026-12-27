@@ -1,7 +1,8 @@
 import type {
-  Performer, Studio, Scene, Session, Rating, Screenshot,
-  ImportedSceneMetadata
+  Performer, PerformerDraft, Studio, Scene, Session, Rating, Screenshot,
+  ImportedSceneMetadata, FieldAttribution
 } from "./types";
+import { computeMissingFields, normalizeAliasKeys, normalizeAliases, normalizeMatchKey } from "./performerUtils";
 import { requireSupabase } from "./supabase";
 
 export const MAX_SCREENSHOT_BYTES = 800 * 1024;
@@ -101,6 +102,106 @@ export async function updateItem(name: TableName, id: string, data: DataRecord) 
     .maybeSingle();
   if (error) throw error;
   if (!result) throw new Error("Record not found or not permitted.");
+}
+
+export async function upsertPerformerByAlias(draft: PerformerDraft): Promise<Performer> {
+  const normalizedDraft: PerformerDraft = {
+    ...draft,
+    aliases: normalizeAliases(draft.aliases, draft.name),
+    missingFields: computeMissingFields(draft),
+  };
+  const { data, error } = await requireSupabase().rpc("upsert_performer_by_alias", {
+    p_performer: normalizedDraft
+  });
+  if (error) throw error;
+  if (!isRecord(data)) throw new Error("Supabase returned an invalid performer record.");
+  return fromDatabaseRecord<Performer>(data);
+}
+
+const MANUAL_TRACKED_FIELDS: ReadonlyArray<keyof PerformerDraft> = [
+  "name", "aliases", "profileUrl", "performerType",
+  "heightCm", "heightRaw", "weightKg", "weightRaw",
+  "measurementsRaw", "bustCm", "waistCm", "hipsCm",
+  "cupBand", "cupSize", "cupRaw", "breastType", "breastSizeCategory",
+  "hairColor", "eyeColor", "nationality", "ethnicity",
+  "penisLengthCm", "penisLengthRaw", "tags", "notes",
+];
+
+export async function updatePerformerManual(
+  id: string,
+  draft: PerformerDraft,
+  existing: Performer,
+): Promise<void> {
+  const now = new Date().toISOString();
+  const fieldSources: Record<string, FieldAttribution> = {
+    ...(existing.fieldSources || {}),
+    ...(draft.fieldSources || {}),
+  };
+  const manualOverrides: Record<string, unknown> = {
+    ...(existing.manualOverrides || {}),
+    ...(draft.manualOverrides || {}),
+  };
+
+  const existingMap = existing as unknown as Record<string, unknown>;
+  const draftMap = draft as unknown as Record<string, unknown>;
+  for (const field of MANUAL_TRACKED_FIELDS) {
+    const prevVal = existingMap[field] ?? null;
+    const nextVal = draftMap[field] ?? null;
+    if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+      manualOverrides[field] = nextVal;
+      fieldSources[field] = {
+        sourceName: "manual",
+        sourceUrl: null,
+        retrievedAt: now,
+        rawValue: nextVal === null ? null : Array.isArray(nextVal) ? nextVal.join(", ") : String(nextVal),
+        method: "manual",
+        confidence: "high",
+      };
+    }
+  }
+
+  const normalizedAliases = normalizeAliases(draft.aliases, draft.name);
+  const payload: DataRecord = {
+    ...draft,
+    aliases: normalizedAliases,
+    canonicalNameKey: normalizeMatchKey(draft.name),
+    aliasKeys: normalizeAliasKeys(normalizedAliases, draft.name),
+    fieldSources,
+    manualOverrides,
+    missingFields: computeMissingFields(draft),
+    updatedAt: now,
+  };
+  await updateItem("performers", id, payload);
+}
+
+export async function removePerformerAndRefs(id: string): Promise<void> {
+  const scenes = await listScenes();
+  for (const scene of scenes) {
+    if ((scene.performerIds || []).includes(id)) {
+      await updateItem("scenes", scene.id, {
+        performerIds: scene.performerIds.filter(pid => pid !== id)
+      });
+    }
+  }
+  await removeItem("performers", id);
+}
+
+export async function removeStudioAndRefs(id: string): Promise<void> {
+  const scenes = await listScenes();
+  for (const scene of scenes) {
+    if (scene.studioId === id) {
+      await updateItem("scenes", scene.id, { studioId: "" });
+    }
+  }
+  await removeItem("studios", id);
+}
+
+export async function removeSceneAndRefs(id: string): Promise<void> {
+  const client = requireSupabase();
+  await client.from("sessions").update({ scene_id: "" }).eq("scene_id", id);
+  await client.from("ratings").delete().eq("scene_id", id);
+  await client.from("screenshots").update({ scene_id: "" }).eq("scene_id", id);
+  await removeItem("scenes", id);
 }
 
 export async function createSceneWithImportedMetadata(
@@ -236,7 +337,7 @@ export async function getScreenshotImage(screenshot: Screenshot): Promise<Blob> 
     .from(SCREENSHOT_BUCKET)
     .download(screenshot.storagePath);
   if (error) throw error;
-  if (data.type !== "image/jpeg"
+  if ((data.type && data.type !== "image/jpeg")
     || data.size <= 0
     || data.size > MAX_SCREENSHOT_BYTES
     || (screenshot.imageSizeBytes !== null && screenshot.imageSizeBytes !== undefined
@@ -254,7 +355,7 @@ export async function deleteScreenshot(item: Screenshot) {
   if (!isOwnedStoragePath(item.storagePath, userId)) {
     throw new Error("The screenshot path does not belong to your account.");
   }
-  await removeStorageObject(item.storagePath);
+  // Delete metadata record first so a DB permission error does not irreversibly orphan/lose the image.
   const { data, error } = await requireSupabase()
     .from("screenshots")
     .delete()
@@ -263,7 +364,13 @@ export async function deleteScreenshot(item: Screenshot) {
     .maybeSingle();
   if (error || !data) {
     const reason = error?.message || "record not found or not permitted";
-    throw new Error(`The image was removed, but its screenshot record could not be deleted: ${reason}`);
+    throw new Error(`Could not delete screenshot record: ${reason}`);
+  }
+  try {
+    await removeStorageObject(item.storagePath);
+  } catch (storageError) {
+    const reason = storageError instanceof Error ? storageError.message : "unknown storage error";
+    throw new Error(`The screenshot record was deleted, but its stored image could not be removed: ${reason}`);
   }
 }
 
@@ -295,7 +402,15 @@ export async function exportUserData() {
 }
 
 const importFields: Record<Exclude<TableName, "screenshots">, readonly string[]> = {
-  performers: ["name", "aliases", "profileUrl", "notes", "createdAt"],
+  performers: [
+    "name", "aliases", "profileUrl", "notes", "createdAt", "performerType",
+    "heightCm", "heightRaw", "weightKg", "weightRaw", "measurementsRaw",
+    "bustCm", "waistCm", "hipsCm", "cupBand", "cupSize", "cupRaw",
+    "breastType", "breastSizeCategory", "hairColor", "eyeColor",
+    "nationality", "ethnicity", "penisLengthCm", "penisLengthRaw",
+    "tags", "bioAttributes", "sourceName", "fieldSources", "manualOverrides",
+    "missingFields", "aiSuggestions", "scrapeStatus", "scrapeError", "lastScrapedAt"
+  ],
   studios: ["name", "website", "createdAt"],
   scenes: ["title", "sourceUrl", "releaseDate", "durationSeconds", "studioId", "performerIds", "contentCategories", "genreTags", "notes", "createdAt"],
   sessions: ["sceneId", "viewedAt", "durationMinutes", "masturbated", "ejaculated", "satisfaction", "intentionality", "notes"],

@@ -1,17 +1,22 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity, BarChart3, BookOpen, Camera, Clapperboard, Film, LogOut, Plus, Search,
+  Activity, BarChart3, BookOpen, Camera, Clapperboard, Film, LogOut, Pencil, Plus, Search,
   ShieldCheck, Star, Trash2, Users, X, Download, Menu, LockKeyhole, Upload
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
 import { isSupabaseConfigured, requireSupabase, supabase } from "./supabase";
 import {
   createItem, createSceneWithImportedMetadata, deleteScreenshot, exportUserData, getScreenshotImage,
   listPerformers, listRatings, listScenes, listScreenshots, listSessions, listStudios,
-  importUserData, MAX_SCREENSHOT_BYTES, removeItem, uploadScreenshot
+  importUserData, MAX_SCREENSHOT_BYTES, removePerformerAndRefs, removeSceneAndRefs,
+  removeItem, removeStudioAndRefs, updateItem, updatePerformerManual, uploadScreenshot,
+  upsertPerformerByAlias
 } from "./services";
+import PerformerEditor from "./PerformerEditor";
+import { normalizeAliases, parsePerformerMetadataText } from "./performerUtils";
 import type {
-  Performer, Studio, Scene, Session, Rating, Screenshot, ImportedSceneMetadata
+  Performer, PerformerDraft, Studio, Scene, Session, Rating, Screenshot, ImportedSceneMetadata
 } from "./types";
 import { SCENE_CONTENT_CATEGORIES } from "./types";
 
@@ -106,6 +111,11 @@ export default function App() {
   const [error, setError] = useState("");
   const [queryText, setQueryText] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const [editingPerformer, setEditingPerformer] = useState<Performer | null>(null);
+  const [showPerformerModal, setShowPerformerModal] = useState(false);
+  const [editingScene, setEditingScene] = useState<Scene | null>(null);
+  const [editingSession, setEditingSession] = useState<Session | null>(null);
+  const refreshIdRef = useRef(0);
   const [mobileNav, setMobileNav] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -118,7 +128,17 @@ export default function App() {
       return;
     }
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      if (!nextUser) {
+        refreshIdRef.current += 1;
+        setScenes([]);
+        setPerformers([]);
+        setStudios([]);
+        setSessions([]);
+        setRatings([]);
+        setScreenshots([]);
+      }
       setAuthReady(true);
     });
     return () => subscription.unsubscribe();
@@ -126,20 +146,23 @@ export default function App() {
 
   async function refresh() {
     if (!user) return;
+    const reqId = refreshIdRef.current + 1;
+    refreshIdRef.current = reqId;
     setLoading(true); setError("");
     try {
       const [s, p, st, se, r, im] = await Promise.all([
         listScenes(), listPerformers(), listStudios(), listSessions(), listRatings(), listScreenshots()
       ]);
+      if (refreshIdRef.current !== reqId) return;
       setScenes(s); setPerformers(p); setStudios(st); setSessions(se); setRatings(r); setScreenshots(im);
-    } catch (e) { setError(message(e)); }
-    finally { setLoading(false); }
+    } catch (e) { if (refreshIdRef.current === reqId) setError(message(e)); }
+    finally { if (refreshIdRef.current === reqId) setLoading(false); }
   }
   useEffect(() => { if (user) void refresh(); }, [user]);
 
   async function act(fn: () => Promise<unknown>) {
     setError("");
-    try { await fn(); await refresh(); setShowAdd(false); }
+    try { await fn(); await refresh(); setShowAdd(false); setEditingScene(null); setEditingSession(null); }
     catch (e) { setError(message(e)); }
   }
   async function submitAuth(e: React.FormEvent) {
@@ -206,7 +229,7 @@ export default function App() {
     error={error || (!isSupabaseConfigured ? "Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to connect this app to Supabase." : "")}
     notice={authNotice} />;
 
-  const nav: { id: Tab; label: string; icon: any }[] = [
+  const nav: { id: Tab; label: string; icon: LucideIcon }[] = [
     { id: "overview", label: "Overview", icon: BarChart3 }, { id: "scenes", label: "Scenes", icon: Film },
     { id: "performers", label: "Performers", icon: Users }, { id: "studios", label: "Studios", icon: Clapperboard },
     { id: "journal", label: "Journal", icon: Activity }, { id: "screenshots", label: "Screenshots", icon: Camera },
@@ -235,42 +258,74 @@ export default function App() {
     <main className="main">
       <header className="topbar"><button className="mobile-menu icon-btn" onClick={() => setMobileNav(!mobileNav)}><Menu/></button>
         <div><div className="eyebrow">PERSONAL ARCHIVE</div><h1>{nav.find(n => n.id === tab)?.label}</h1></div>
-        <div className="top-actions"><span className="secure-pill"><LockKeyhole size={13}/> PRIVATE</span><button className="primary" onClick={() => setShowAdd(true)}><Plus size={16}/> Add new</button></div>
+        <div className="top-actions"><span className="secure-pill"><LockKeyhole size={13}/> PRIVATE</span><button className="primary" onClick={() => { if (tab === "performers") { setEditingPerformer(null); setShowPerformerModal(true); } else { setShowAdd(true); } }}><Plus size={16}/> Add new</button></div>
       </header>
       {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={16}/></button></div>}
       {loading && <div className="loading-line" />}
       {tab === "overview" && <Overview scenes={scenes} performers={performers} sessions={sessions} ratings={ratings} screenshots={screenshots} setTab={setTab}/>}
       {tab === "scenes" && <section><div className="section-head"><div><h2>Scene library</h2><p>Catalogue scenes and connect performers.</p></div><div className="searchbox"><Search size={16}/><input value={queryText} onChange={e => setQueryText(e.target.value)} placeholder="Search titles, tags, performers"/></div></div>
-        <div className="scene-grid">{filteredScenes.map(s => <SceneCard key={s.id} scene={s} performers={performers} studios={studios} ratings={ratings} onDelete={() => act(() => removeItem("scenes", s.id))} onRate={(v, notes) => act(() => createItem("ratings", { sceneId: s.id, overall: v, performance: null, production: null, notes }))}/>)}
+        <div className="scene-grid">{filteredScenes.map(s => <SceneCard key={s.id} scene={s} performers={performers} studios={studios} ratings={ratings} sessions={sessions}
+          onEdit={() => setEditingScene(s)}
+          onDelete={() => { if (window.confirm(`Delete scene "${s.title}"? Linked ratings will be removed and linked sessions/screenshots will be unlinked.`)) void act(() => removeSceneAndRefs(s.id)); }}
+          onRate={(v, notes) => act(() => createItem("ratings", { sceneId: s.id, overall: v, performance: null, production: null, notes }))}/>)}
         {!filteredScenes.length && <Empty title="No scenes yet" body="Add a scene to start building your catalogue."/>}</div></section>}
       {tab === "performers" && (
         <section>
           <div className="section-head">
-            <div><h2>Performers</h2><p>Manually maintain verified performer records.</p></div>
+            <div><h2>Performers</h2><p>Canonical profiles with aliases, measurements, source provenance, and manual corrections.</p></div>
+            <button className="secondary" onClick={() => { setEditingPerformer(null); setShowPerformerModal(true); }}><Plus size={15}/> Add / Scrape performer</button>
           </div>
           <div className="entity-grid">
-            {performers.map(p => (
-              <article className="entity-card" key={p.id}>
-                <div className="entity-icon"><Users /></div>
-                <div className="entity-content">
-                  <h3>{p.name}</h3>
-                  <p>{p.aliases || "No aliases recorded"}</p>
-                  <small>{scenes.filter(s => s.performerIds.includes(p.id)).length} linked scenes</small>
-                  {p.profileUrl && (
-                    <a href={p.profileUrl} target="_blank" rel="noreferrer">Public profile ↗</a>
-                  )}
-                </div>
-                <button
-                  className="icon-btn danger-icon"
-                  title="Delete"
-                  onClick={() => act(() => removeItem("performers", p.id))}
-                >
-                  <Trash2 size={16} />
-                </button>
-              </article>
-            ))}
+            {performers.map(p => {
+              const linkedScenes = scenes.filter(s => s.performerIds.includes(p.id));
+              const linkedSceneIds = new Set(linkedScenes.map(s => s.id));
+              const perfSessions = sessions.filter(se => linkedSceneIds.has(se.sceneId));
+              const perfFaps = perfSessions.filter(se => se.masturbated).length;
+              const statsSummary = p.performerType === "male"
+                ? [p.ethnicity, p.penisLengthCm ? `${p.penisLengthCm} cm` : null].filter(Boolean).join(" · ")
+                : [
+                  p.heightCm ? `${p.heightCm} cm` : null,
+                  p.weightKg ? `${p.weightKg} kg` : null,
+                  p.cupSize ? `Cup ${p.cupSize}${p.breastType ? ` (${p.breastType})` : ""}` : null,
+                  p.hairColor || null,
+                  p.nationality || null,
+                ].filter(Boolean).join(" · ");
+              return (
+                <article className="entity-card" key={p.id}>
+                  <div className="entity-icon"><Users /></div>
+                  <div className="entity-content">
+                    <h3>{p.name}</h3>
+                    <p>{p.aliases || "No aliases recorded"}</p>
+                    {statsSummary && <p>{statsSummary}</p>}
+                    <small>
+                      {linkedScenes.length} scene(s) · {perfSessions.length} watched · {perfFaps} logged activity
+                      {p.scrapeStatus ? ` · ${p.scrapeStatus}` : ""}
+                    </small>
+                    {p.profileUrl && (
+                      <a href={p.profileUrl} target="_blank" rel="noreferrer">Public profile ↗</a>
+                    )}
+                  </div>
+                  <div className="check-row">
+                    <button
+                      className="icon-btn"
+                      title="Edit performer"
+                      onClick={() => { setEditingPerformer(p); setShowPerformerModal(true); }}
+                    >
+                      <Pencil size={15} />
+                    </button>
+                    <button
+                      className="icon-btn danger-icon"
+                      title="Delete performer"
+                      onClick={() => { if (window.confirm(`Delete performer "${p.name}" and unlink from scenes?`)) void act(() => removePerformerAndRefs(p.id)); }}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
             {!performers.length && (
-              <Empty title="No performers" body="Add performer records from the Add new menu." />
+              <Empty title="No performers" body="Add or scrape performer records to start building canonical profiles." />
             )}
           </div>
         </section>
@@ -291,7 +346,8 @@ export default function App() {
                 </div>
                 <button
                   className="icon-btn danger-icon"
-                  onClick={() => act(() => removeItem("studios", s.id))}
+                  title="Delete studio"
+                  onClick={() => { if (window.confirm(`Delete studio "${s.name}" and clear it from linked scenes?`)) void act(() => removeStudioAndRefs(s.id)); }}
                 >
                   <Trash2 size={16} />
                 </button>
@@ -303,7 +359,9 @@ export default function App() {
           </div>
         </section>
       )}
-      {tab === "journal" && <Journal sessions={sessions} scenes={scenes} onDelete={(id: string) => act(() => removeItem("sessions", id))}/>}
+      {tab === "journal" && <Journal sessions={sessions} scenes={scenes}
+        onEdit={(sessionItem: Session) => setEditingSession(sessionItem)}
+        onDelete={(id: string) => { if (window.confirm("Delete this journal entry?")) void act(() => removeItem("sessions", id)); }}/>}
       {tab === "screenshots" && <ScreenshotInbox screenshots={screenshots} scenes={scenes}
         onUpload={async (file: File, sceneId: string) => { await uploadScreenshot(file, sceneId); await refresh(); }}
         onDelete={(item: Screenshot) => void act(() => deleteScreenshot(item))}/>}
@@ -311,14 +369,58 @@ export default function App() {
         <Analytics sessions={sessions} ratings={ratings} scenes={scenes} performers={performers} studios={studios}/>
       </Suspense>}
     </main>
+    {showPerformerModal && (
+      <PerformerEditor
+        existingPerformers={performers}
+        editingPerformer={editingPerformer}
+        onClose={() => { setShowPerformerModal(false); setEditingPerformer(null); }}
+        onSaveNew={async (draft: PerformerDraft) => {
+          await upsertPerformerByAlias(draft);
+          await refresh();
+        }}
+        onSaveEdit={async (id: string, draft: PerformerDraft, existing: Performer) => {
+          await updatePerformerManual(id, draft, existing);
+          await refresh();
+        }}
+      />
+    )}
+    {editingScene && (
+      <EditSceneModal
+        scene={editingScene}
+        performers={performers}
+        studios={studios}
+        onClose={() => setEditingScene(null)}
+        onSave={async (data) => { await act(() => updateItem("scenes", editingScene.id, data)); }}
+      />
+    )}
+    {editingSession && (
+      <EditSessionModal
+        session={editingSession}
+        scenes={scenes}
+        onClose={() => setEditingSession(null)}
+        onSave={async (data) => { await act(() => updateItem("sessions", editingSession.id, data)); }}
+      />
+    )}
     {showAdd && <AddModal onClose={() => setShowAdd(false)} tab={tab} scenes={scenes} performers={performers} studios={studios}
       onScene={(data: typeof blankScene, metadata: ImportedSceneMetadata | null) => act(() => createSceneWithImportedMetadata({
         ...data,
         durationSeconds: data.durationSeconds ? Number(data.durationSeconds) : null
       }, metadata))}
-      onPerformer={(data: typeof blankPerformer) => act(() => createItem("performers", data))}
+      onPerformer={(data: typeof blankPerformer) => act(() => upsertPerformerByAlias({
+        ...parsePerformerMetadataText(`Name: ${data.name}\nAliases: ${data.aliases}\nProfile URL: ${data.profileUrl}`, "unknown"),
+        name: data.name.trim(),
+        aliases: normalizeAliases(data.aliases, data.name),
+        profileUrl: data.profileUrl.trim(),
+        notes: data.notes,
+      }))}
       onStudio={(data: typeof blankStudio) => act(() => createItem("studios", data))}
-      onSession={(data: { sceneId: string; durationMinutes: string; masturbated: boolean; ejaculated: boolean; satisfaction: string; intentionality: string; notes: string }) => act(() => createItem("sessions", { ...data, durationMinutes: data.durationMinutes ? Number(data.durationMinutes) : null, satisfaction: data.satisfaction ? Number(data.satisfaction) : null, intentionality: data.intentionality ? Number(data.intentionality) : null, viewedAt: new Date().toISOString() }))}/>}
+      onSession={(data: SessionForm) => act(() => createItem("sessions", {
+        ...data,
+        durationMinutes: data.durationMinutes ? Number(data.durationMinutes) : null,
+        satisfaction: data.satisfaction ? Number(data.satisfaction) : null,
+        intentionality: data.intentionality ? Number(data.intentionality) : null,
+        viewedAt: data.viewedAt ? new Date(data.viewedAt).toISOString() : new Date().toISOString()
+      }))}/>}
   </div>;
 }
 
@@ -345,25 +447,39 @@ function AuthScreen({
     <p className="auth-switch">{mode === "login" ? "New here?" : "Already registered?"} <button onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in"}</button></p><div className="auth-foot"><ShieldCheck size={15}/> Account-scoped database rules</div></div></div>;
 }
 
-function Overview({ scenes, performers, sessions, ratings, screenshots, setTab }: any) {
+function Overview({
+  scenes, performers, sessions, ratings, screenshots, setTab
+}: {
+  scenes: Scene[];
+  performers: Performer[];
+  sessions: Session[];
+  ratings: Rating[];
+  screenshots: Screenshot[];
+  setTab: (tab: Tab) => void;
+}) {
   const count = sessions.length;
-  const mast = sessions.filter((s: Session) => s.masturbated).length;
-  const avg = sessions.filter((s: Session) => s.satisfaction).reduce((a: number, s: Session) => a + (s.satisfaction || 0), 0) / (sessions.filter((s: Session) => s.satisfaction).length || 1);
+  const mast = sessions.filter(s => s.masturbated).length;
+  const ratedSessions = sessions.filter(s => s.satisfaction !== null && s.satisfaction !== undefined);
+  const avg = ratedSessions.length
+    ? ratedSessions.reduce((a, s) => a + (s.satisfaction || 0), 0) / ratedSessions.length
+    : null;
   const recent = sessions.slice(0, 5);
   return <section><div className="welcome-row"><div><h2>Your archive, at a glance.</h2><p>Track what you choose to record. No streaks, scores or pressure.</p></div><div className="welcome-mark"><BookOpen size={30}/></div></div>
     <div className="stat-grid"><Stat icon={Film} label="Scenes catalogued" value={scenes.length}/><Stat icon={Users} label="Performers" value={performers.length}/><Stat icon={Activity} label="Sessions logged" value={count}/><Stat icon={Camera} label="Screenshots" value={screenshots.length}/></div>
-    <div className="content-grid"><div className="surface"><div className="surface-head"><h3>Recent sessions</h3><button className="text-button" onClick={() => setTab("journal")}>View journal ↗</button></div>{recent.length ? recent.map((s: Session) => <div className="recent-row" key={s.id}><div className="recent-icon"><Activity size={17}/></div><div className="recent-main"><b>{s.sceneId ? scenes.find((x: Scene) => x.id === s.sceneId)?.title || "Deleted scene" : "Unlinked session"}</b><small>{new Date(s.viewedAt).toLocaleString()}</small></div><span className="subtle-tag">{s.masturbated ? "Masturbation logged" : "Viewing logged"}</span></div>) : <Empty title="Nothing logged yet" body="Your first journal entry will appear here."/>}</div>
-      <div className="surface"><div className="surface-head"><h3>Personal snapshot</h3><Star size={17}/></div><div className="snapshot"><span>Sessions marked masturbation</span><strong>{mast}</strong></div><div className="snapshot"><span>Average satisfaction</span><strong>{sessions.some((s: Session) => s.satisfaction) ? avg.toFixed(1) + "/10" : "—"}</strong></div><div className="snapshot"><span>Ratings submitted</span><strong>{ratings.length}</strong></div><p className="helper">These are descriptive records, not targets to optimise.</p></div></div>
+    <div className="content-grid"><div className="surface"><div className="surface-head"><h3>Recent sessions</h3><button className="text-button" onClick={() => setTab("journal")}>View journal ↗</button></div>{recent.length ? recent.map(s => <div className="recent-row" key={s.id}><div className="recent-icon"><Activity size={17}/></div><div className="recent-main"><b>{s.sceneId ? scenes.find(x => x.id === s.sceneId)?.title || "Deleted scene" : "Unlinked session"}</b><small>{new Date(s.viewedAt).toLocaleString()}</small></div><span className="subtle-tag">{s.masturbated ? "Masturbation logged" : "Viewing logged"}</span></div>) : <Empty title="Nothing logged yet" body="Your first journal entry will appear here."/>}</div>
+      <div className="surface"><div className="surface-head"><h3>Personal snapshot</h3><Star size={17}/></div><div className="snapshot"><span>Sessions marked masturbation</span><strong>{mast}</strong></div><div className="snapshot"><span>Average satisfaction</span><strong>{avg !== null ? avg.toFixed(1) + "/10" : "—"}</strong></div><div className="snapshot"><span>Ratings submitted</span><strong>{ratings.length}</strong></div><p className="helper">These are descriptive records, not targets to optimise.</p></div></div>
   </section>;
 }
-function Stat({ icon: Icon, label, value }: any) { return <article className="stat-card"><div className="stat-top"><span>{label}</span><Icon size={18}/></div><strong>{value}</strong></article>; }
-function Empty({ title, body }: any) { return <div className="empty-state"><div className="empty-symbol"><BookOpen size={22}/></div><b>{title}</b><p>{body}</p></div>; }
+function Stat({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: number | string }) { return <article className="stat-card"><div className="stat-top"><span>{label}</span><Icon size={18}/></div><strong>{value}</strong></article>; }
+function Empty({ title, body }: { title: string; body: string }) { return <div className="empty-state"><div className="empty-symbol"><BookOpen size={22}/></div><b>{title}</b><p>{body}</p></div>; }
 
 function SceneCard({
   scene,
   performers,
   studios,
   ratings,
+  sessions,
+  onEdit,
   onDelete,
   onRate
 }: {
@@ -371,15 +487,20 @@ function SceneCard({
   performers: Performer[];
   studios: Studio[];
   ratings: Rating[];
+  sessions: Session[];
+  onEdit: () => void;
   onDelete: () => void;
   onRate: (value: number, notes: string) => void;
 }) {
-  const names = scene.performerIds.map((id: string) => performers.find((p: Performer) => p.id === id)?.name).filter(Boolean);
-  const sceneRatings = ratings.filter((r: Rating) => r.sceneId === scene.id);
-  const avg = sceneRatings.length ? sceneRatings.reduce((n: number, r: Rating) => n + r.overall, 0) / sceneRatings.length : null;
+  const names = scene.performerIds.map(id => performers.find(p => p.id === id)?.name).filter(Boolean);
+  const sceneRatings = ratings.filter(r => r.sceneId === scene.id);
+  const sceneSessions = sessions.filter(se => se.sceneId === scene.id);
+  const sceneFaps = sceneSessions.filter(se => se.masturbated).length;
+  const avg = sceneRatings.length ? sceneRatings.reduce((n, r) => n + r.overall, 0) / sceneRatings.length : null;
+  const cleanTags = (scene.genreTags || "").split(",").map(t => t.trim()).filter(Boolean);
   const [rating, setRating] = useState("7"); const [notes, setNotes] = useState("");
-  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster"><Film size={25}/></div><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div><div className="scene-body"><div className="scene-meta">{studios.find((x: Studio) => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{(scene.contentCategories?.length || scene.genreTags) && <div className="tag-row">{(scene.contentCategories || []).map((category: string) => <span className="tag" key={category}>{category}</span>)}{scene.genreTags?.split(",").map((t: string) => <span className="tag" key={t}>{t.trim()}</span>)}</div>}
-    <div className="scene-footer"><span>{avg === null ? "Not rated" : `★ ${avg.toFixed(1)} · ${sceneRatings.length} rating(s)`}</span>{scene.sourceUrl && <a href={scene.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}</div>
+  return <article className="scene-card"><div className="scene-card-top"><div className="scene-poster"><Film size={25}/></div><div className="check-row"><button className="icon-btn" onClick={onEdit} title="Edit scene"><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={onDelete} title="Delete scene"><Trash2 size={16}/></button></div></div><div className="scene-body"><div className="scene-meta">{studios.find(x => x.id === scene.studioId)?.name || "Independent"}{scene.releaseDate ? ` · ${scene.releaseDate}` : ""}</div><h3>{scene.title}</h3><p className="performer-list">{names.join(" · ") || "No performers linked"}</p>{(scene.contentCategories?.length || cleanTags.length > 0) && <div className="tag-row">{(scene.contentCategories || []).map((category, idx) => <span className="tag" key={`cat-${category}-${idx}`}>{category}</span>)}{cleanTags.map((t, idx) => <span className="tag" key={`tag-${t}-${idx}`}>{t}</span>)}</div>}
+    <div className="scene-footer"><span>{sceneSessions.length} watched · {sceneFaps} logged · {avg === null ? "Not rated" : `★ ${avg.toFixed(1)}`}</span>{scene.sourceUrl && <a href={scene.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}</div>
     <details className="rate-details"><summary>Add personal rating</summary><form onSubmit={e => { e.preventDefault(); onRate(Number(rating), notes); }}><select value={rating} onChange={e => setRating(e.target.value)}>{Array.from({length: 21}, (_, i) => i * .5).map(v => <option key={v} value={v}>{v.toFixed(1)} / 10</option>)}</select><input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes"/><button className="small-primary">Save rating</button></form></details>
   </div></article>;
 }
@@ -387,23 +508,25 @@ function SceneCard({
 function Journal({
   sessions,
   scenes,
+  onEdit,
   onDelete
 }: {
   sessions: Session[];
   scenes: Scene[];
+  onEdit: (session: Session) => void;
   onDelete: (id: string) => void;
 }) {
   return (
     <section>
       <div className="section-head">
-        <div><h2>Viewing journal</h2><p>Optional notes on viewing, masturbation and satisfaction.</p></div>
+        <div><h2>Viewing journal</h2><p>Each logged session counts toward appearance-weighted scene &amp; performer analytics.</p></div>
       </div>
       <div className="surface table-surface">
         <table>
           <thead>
             <tr>
               <th>Date</th><th>Scene</th><th>Duration</th><th>Masturbated</th>
-              <th>Ejaculated</th><th>Satisfaction</th><th>Intentionality</th><th></th>
+              <th>Ejaculated</th><th>Satisfaction</th><th>Intentionality</th><th>Notes</th><th></th>
             </tr>
           </thead>
           <tbody>
@@ -416,10 +539,16 @@ function Journal({
                 <td>{s.ejaculated ? "Yes" : "No"}</td>
                 <td>{s.satisfaction ?? "—"}</td>
                 <td>{s.intentionality ?? "—"}</td>
+                <td>{s.notes || "—"}</td>
                 <td>
-                  <button className="icon-btn danger-icon" onClick={() => onDelete(s.id)}>
-                    <Trash2 size={15} />
-                  </button>
+                  <div className="check-row">
+                    <button className="icon-btn" title="Edit session" onClick={() => onEdit(s)}>
+                      <Pencil size={14} />
+                    </button>
+                    <button className="icon-btn danger-icon" title="Delete session" onClick={() => onDelete(s.id)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -515,6 +644,7 @@ function ScreenshotInbox({
 
 type SessionForm = {
   sceneId: string;
+  viewedAt: string;
   durationMinutes: string;
   masturbated: boolean;
   ejaculated: boolean;
@@ -522,6 +652,106 @@ type SessionForm = {
   intentionality: string;
   notes: string;
 };
+
+function toLocalDateTimeInput(iso?: string): string {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function EditSceneModal({
+  scene, performers, studios, onClose, onSave
+}: {
+  scene: Scene;
+  performers: Performer[];
+  studios: Studio[];
+  onClose: () => void;
+  onSave: (data: Record<string, unknown>) => Promise<void>;
+}) {
+  const [form, setForm] = useState({
+    title: scene.title,
+    sourceUrl: scene.sourceUrl || "",
+    releaseDate: scene.releaseDate || "",
+    durationSeconds: scene.durationSeconds !== null ? String(scene.durationSeconds) : "",
+    studioId: scene.studioId || "",
+    performerIds: [...(scene.performerIds || [])],
+    contentCategories: [...(scene.contentCategories || [])],
+    genreTags: scene.genreTags || "",
+    notes: scene.notes || "",
+  });
+  const [busy, setBusy] = useState(false);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form.title.trim()) return;
+    setBusy(true);
+    try {
+      await onSave({
+        ...form,
+        title: form.title.trim(),
+        durationSeconds: form.durationSeconds ? Number(form.durationSeconds) : null,
+      });
+    } finally { setBusy(false); }
+  }
+  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="modal">
+    <div className="modal-head"><div><div className="eyebrow">EDIT SCENE</div><h2>{scene.title}</h2></div><button className="icon-btn" onClick={onClose}><X/></button></div>
+    <form onSubmit={e => void submit(e)} className="modal-form">
+      <label>Scene title<input value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required/></label>
+      <label>Source URL<input type="url" value={form.sourceUrl} onChange={e => setForm({ ...form, sourceUrl: e.target.value })}/></label>
+      <div className="two-col"><label>Studio<select value={form.studioId} onChange={e => setForm({ ...form, studioId: e.target.value })}><option value="">Independent / none</option>{studios.map(s => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={form.releaseDate} onChange={e => setForm({ ...form, releaseDate: e.target.value })}/></label></div>
+      <label>Performers<select multiple size={5} value={form.performerIds} onChange={e => setForm({ ...form, performerIds: Array.from(e.target.selectedOptions).map(o => o.value) })}>{performers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      <label>Scene categories<select multiple size={5} value={form.contentCategories} onChange={e => setForm({ ...form, contentCategories: Array.from(e.target.selectedOptions).map(o => o.value) })}>{SCENE_CONTENT_CATEGORIES.map(c => <option key={c} value={c}>{c.replace(/-/g, " ")}</option>)}</select></label>
+      <div className="two-col"><label>Duration (seconds)<input type="number" min="1" value={form.durationSeconds} onChange={e => setForm({ ...form, durationSeconds: e.target.value })}/></label><label>Tags<input value={form.genreTags} onChange={e => setForm({ ...form, genreTags: e.target.value })}/></label></div>
+      <label>Notes<textarea value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}/></label>
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button></div>
+    </form>
+  </div></div>;
+}
+
+function EditSessionModal({
+  session, scenes, onClose, onSave
+}: {
+  session: Session;
+  scenes: Scene[];
+  onClose: () => void;
+  onSave: (data: Record<string, unknown>) => Promise<void>;
+}) {
+  const [form, setForm] = useState<SessionForm>({
+    sceneId: session.sceneId || "",
+    viewedAt: toLocalDateTimeInput(session.viewedAt),
+    durationMinutes: session.durationMinutes !== null ? String(session.durationMinutes) : "",
+    masturbated: session.masturbated,
+    ejaculated: session.ejaculated,
+    satisfaction: session.satisfaction !== null ? String(session.satisfaction) : "",
+    intentionality: session.intentionality !== null ? String(session.intentionality) : "",
+    notes: session.notes || "",
+  });
+  const [busy, setBusy] = useState(false);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await onSave({
+        ...form,
+        viewedAt: form.viewedAt ? new Date(form.viewedAt).toISOString() : session.viewedAt,
+        durationMinutes: form.durationMinutes ? Number(form.durationMinutes) : null,
+        satisfaction: form.satisfaction ? Number(form.satisfaction) : null,
+        intentionality: form.intentionality ? Number(form.intentionality) : null,
+      });
+    } finally { setBusy(false); }
+  }
+  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="modal">
+    <div className="modal-head"><div><div className="eyebrow">EDIT JOURNAL ENTRY</div><h2>Update viewing session</h2></div><button className="icon-btn" onClick={onClose}><X/></button></div>
+    <form onSubmit={e => void submit(e)} className="modal-form">
+      <label>Scene<select value={form.sceneId} onChange={e => setForm({ ...form, sceneId: e.target.value })}><option value="">Unlinked session</option>{scenes.map(s => <option value={s.id} key={s.id}>{s.title}</option>)}</select></label>
+      <div className="two-col"><label>Viewed at<input type="datetime-local" value={form.viewedAt} onChange={e => setForm({ ...form, viewedAt: e.target.value })}/></label><label>Duration (minutes)<input type="number" min="0" value={form.durationMinutes} onChange={e => setForm({ ...form, durationMinutes: e.target.value })}/></label></div>
+      <div className="two-col"><label>Satisfaction (1–10)<input type="number" min="1" max="10" value={form.satisfaction} onChange={e => setForm({ ...form, satisfaction: e.target.value })}/></label><label>Intentionality (1–10)<input type="number" min="1" max="10" value={form.intentionality} onChange={e => setForm({ ...form, intentionality: e.target.value })}/></label></div>
+      <div className="check-row"><label><input type="checkbox" checked={form.masturbated} onChange={e => setForm({ ...form, masturbated: e.target.checked })}/> Masturbated</label><label><input type="checkbox" checked={form.ejaculated} onChange={e => setForm({ ...form, ejaculated: e.target.checked })}/> Ejaculated</label></div>
+      <label>Notes<textarea value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}/></label>
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button></div>
+    </form>
+  </div></div>;
+}
 
 type AddModalProps = {
   onClose: () => void;
@@ -549,7 +779,7 @@ function AddModal({
   const defaultType = tab === "scenes" ? "scene" : tab === "performers" ? "performer" : tab === "studios" ? "studio" : tab === "journal" ? "session" : "scene";
   const [type, setType] = useState(defaultType);
   const [scene, setScene] = useState(blankScene); const [performer, setPerformer] = useState(blankPerformer); const [studio, setStudio] = useState(blankStudio);
-  const [session, setSession] = useState<SessionForm>({ sceneId: "", durationMinutes: "", masturbated: false, ejaculated: false, satisfaction: "", intentionality: "", notes: "" });
+  const [session, setSession] = useState<SessionForm>({ sceneId: "", viewedAt: toLocalDateTimeInput(), durationMinutes: "", masturbated: false, ejaculated: false, satisfaction: "", intentionality: "", notes: "" });
   const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const [importError, setImportError] = useState("");
   const [pasteMessage, setPasteMessage] = useState("");
@@ -703,7 +933,7 @@ function AddModal({
       <label>Notes<textarea value={performer.notes} onChange={e => setPerformer({...performer,notes:e.target.value})}/></label>
     </>}
     {type === "studio" && <><label>Studio name<input value={studio.name} onChange={e => setStudio({...studio,name:e.target.value})} required/></label><label>Website<input type="url" value={studio.website} onChange={e => setStudio({...studio,website:e.target.value})}/></label></>}
-    {type === "session" && <><label>Scene<select value={session.sceneId} onChange={e => setSession({...session,sceneId:e.target.value})}><option value="">Unlinked session</option>{scenes.map((s: Scene) => <option value={s.id} key={s.id}>{s.title}</option>)}</select></label><div className="two-col"><label>Duration (minutes)<input type="number" min="0" value={session.durationMinutes} onChange={e => setSession({...session,durationMinutes:e.target.value})}/></label><label>Satisfaction (1–10)<input type="number" min="1" max="10" value={session.satisfaction} onChange={e => setSession({...session,satisfaction:e.target.value})}/></label></div><label>Intentionality (1–10)<input type="number" min="1" max="10" value={session.intentionality} onChange={e => setSession({...session,intentionality:e.target.value})}/></label><div className="check-row"><label><input type="checkbox" checked={session.masturbated} onChange={e => setSession({...session,masturbated:e.target.checked})}/> Masturbated</label><label><input type="checkbox" checked={session.ejaculated} onChange={e => setSession({...session,ejaculated:e.target.checked})}/> Ejaculated</label></div><label>Notes<textarea value={session.notes} onChange={e => setSession({...session,notes:e.target.value})}/></label></>}
+    {type === "session" && <><label>Scene<select value={session.sceneId} onChange={e => setSession({...session,sceneId:e.target.value})}><option value="">Unlinked session</option>{scenes.map((s: Scene) => <option value={s.id} key={s.id}>{s.title}</option>)}</select></label><div className="two-col"><label>Viewed at<input type="datetime-local" value={session.viewedAt} onChange={e => setSession({...session,viewedAt:e.target.value})}/></label><label>Duration (minutes)<input type="number" min="0" value={session.durationMinutes} onChange={e => setSession({...session,durationMinutes:e.target.value})}/></label></div><div className="two-col"><label>Satisfaction (1–10)<input type="number" min="1" max="10" value={session.satisfaction} onChange={e => setSession({...session,satisfaction:e.target.value})}/></label><label>Intentionality (1–10)<input type="number" min="1" max="10" value={session.intentionality} onChange={e => setSession({...session,intentionality:e.target.value})}/></label></div><div className="check-row"><label><input type="checkbox" checked={session.masturbated} onChange={e => setSession({...session,masturbated:e.target.checked})}/> Masturbated</label><label><input type="checkbox" checked={session.ejaculated} onChange={e => setSession({...session,ejaculated:e.target.checked})}/> Ejaculated</label></div><label>Notes<textarea value={session.notes} onChange={e => setSession({...session,notes:e.target.value})}/></label></>}
     {err && <p className="error-text">{err}</p>}<div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save record"}</button></div>
   </form></div></div>;
 }

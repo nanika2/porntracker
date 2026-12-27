@@ -1,78 +1,99 @@
 # Afterlog
 
-A private personal media catalogue and activity journal built with React, TypeScript, Supabase Auth, Postgres, private Supabase Storage, and Vercel.
+A private personal media catalogue, performer metadata archive, viewing journal, and session-weighted analytics app built with **React 18**, **TypeScript**, **Vite**, **Supabase Auth + Postgres + Private Storage**, **Vercel**, and a standalone **Python metadata scraper**.
+
+## Architecture Overview
+
+- **Frontend (`src/`)**: React 18, TypeScript (strict), Vite, Recharts, Lucide icons, and lazy-loaded Three.js + React Three Fiber + Drei for the lightweight parametric 3D mannequin.
+- **Database & Auth (`supabase/migrations/`)**: Supabase Postgres with strict per-user Row Level Security (`user_id = auth.uid()`), private screenshot bucket (`afterlog-screenshots`), and alias-aware deduplication RPCs.
+- **Serverless upload (`api/screenshots.ts`)**: Vercel function verifying the caller's Supabase JWT, scene ownership, 800 KiB limit, and JPEG signature.
+- **Python Metadata Scraper (`backend/scraper/`)**: Stdlib-only module (Python ≥ 3.10) retrieving non-explicit public text metadata from Babepedia (no photos/videos), respecting `robots.txt` and rate limits, with a local TF-IDF cosine-similarity text search index fallback and loopback HTTP bridge (`127.0.0.1:4175`).
 
 ## Features
 
-- Email/password registration and sign-in.
-- Per-account scenes, performers, studios, journal entries, ratings, and analytics.
-- Site-specific search links and browser-side paste parsing for scene and performer metadata, including source-supported scene categories.
-- Private screenshot storage, JSON export, and a Firebase-export import flow.
+- Email/password authentication with per-user data isolation.
+- **Canonical performer profiles** with aliases, normalized match keys, height, weight, bust/waist/hips, cup size (non-numeric category + optional natural/enhanced note), hair colour, eye colour, nationality, ethnicity, limited male-performer subset (`name`, `ethnicity`, `nationality`, explicitly published length), tags, field-level source attribution, manual override locking, and missing-field tracking (plus schema-only `ai_suggestions` hooks for future use).
+- **Alias-aware deduplication**: matching by normalized profile URL, canonical name, or alias overlap prevents duplicate performer records and merges new null fields without overwriting manual edits.
+- **Babepedia scraper + local TF-IDF fallback**:
+  - Direct public text scraping (no image/video downloads, no bypassing CAPTCHAs/rate limits/`robots.txt`).
+  - Local `PerformerCache` JSON store so scraped performers are reused immediately on repeat sightings.
+  - Persistent `LocalTextSearchIndex` (TF-IDF + character n-grams) for retrieving structured metadata from indexed text snippets when direct fetching is unavailable.
+  - Full offline paste parser & `cli.py` JSON importer directly inside the Performer editor.
+- **Manual editing & safe deletions**: Edit modals for performers, scenes, and journal entries (with custom `viewedAt` datetime picker and notes). Confirmations on destructive deletes with reference cleanup.
+- **Session-weighted analytics (`src/analyticsUtils.ts`, `src/Analytics.tsx`)**:
+  - Every viewing session counts **+1 watched** on both the scene and every unique credited performer; `masturbated: true` counts **+1 logged activity** on both.
+  - Strictly separates **session-weighted appearances** from **unique observed performers**.
+  - Keeps categorical traits (cup size, breast type, size category, hair/eye colour, nationality, ethnicity) non-numeric with counts, percentages, and missing-data %.
+  - Computes mean, median, min, max, histogram distribution, and missing-data % for published numeric measurements (female body metrics exclude male profiles; male length is scoped to male profiles).
+- **Lightweight 3D aggregate mannequin (`src/BodyModel3D.tsx`)**:
+  - Lazy-loaded and off by default (**Load 3D mannequin** button).
+  - On-demand rendering (`frameloop="demand"`), `dpr={[1, 1.5]}`, low-poly standardized `LatheGeometry`, no shadows/post-processing.
+  - Displays contributing appearances, unique performers, measured vs. neutral placeholder status, and missing-data coverage — never fabricating missing values.
+- **Private screenshots & JSON backup/export**: Client-side JPEG compression (≤ 800 KiB), private storage, and full JSON export/import preserving all new structured performer columns (recommended as regular backups on Supabase's free tier).
 
-Metadata search opens Google only when you click a search link. Pasted text is parsed in the browser. The app does not fetch search results, send pasted page text to a provider, or scrape behind a login.
+## Deploy on Supabase + Vercel
 
-## Configure Supabase
+### 1. Set up Supabase (Free tier, no billing account required)
+1. Create a Supabase project and enable Email/Password sign-in under **Authentication → Providers**.
+2. Open **SQL Editor** and run these two migrations in order:
+   1. [`supabase/migrations/20260501000000_initial_schema.sql`](./supabase/migrations/20260501000000_initial_schema.sql)
+   2. [`supabase/migrations/20261227000000_performer_profiles_and_dedup.sql`](./supabase/migrations/20261227000000_performer_profiles_and_dedup.sql)
+3. Under **Authentication → URL Configuration**, add your local (`http://localhost:5173`) and deployed Vercel URLs to allowed redirect URLs.
 
-1. Create a Supabase project and enable email/password sign-in under **Authentication → Providers**.
-2. In **SQL Editor**, run [`supabase/migrations/20260501000000_initial_schema.sql`](./supabase/migrations/20260501000000_initial_schema.sql). It creates the app tables, per-user row-level security policies, a private screenshot bucket, and the scene metadata insert function.
-3. In **Authentication → URL Configuration**, add the local and deployed app URLs to the allowed redirect URLs. Set email confirmation according to your preference; with confirmation enabled, new users must confirm their email before signing in.
-4. Copy `.env.example` to `.env` only if `.env` does not already exist, then set the values from **Project Settings → API**. Do not overwrite existing local credentials.
+> **Free-tier tip:** Supabase pauses free projects after 7 days of inactivity (with an email warning and one-click resume). Use **Export data** periodically for backups.
 
-The browser uses `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (a Supabase publishable/anon key). These are public client configuration values; security comes from Auth and row-level security. Never put a secret/service-role key in a `VITE_` variable or browser code.
-
-## Deploy to Vercel
-
-1. Import this repository in Vercel and select **Vite**. Use `npm run build` as the build command and `dist` as the output directory.
-2. Add these project environment variables in Vercel:
+### 2. Deploy to Vercel
+1. Import this repository in Vercel with framework **Vite** (`npm run build`, output `dist`).
+2. Add environment variables (see [`.env.example`](./.env.example)):
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
    - `SUPABASE_URL`
    - `SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` — server-side only; required by the screenshot upload function.
-3. Deploy from Vercel. [`vercel.json`](./vercel.json) provides SPA routing and security headers. The `/api/screenshots` function verifies the Supabase access token, checks the selected scene belongs to that user, limits upload size, verifies the JPEG signature, and writes into that user's private Storage folder.
+   - `SUPABASE_SERVICE_ROLE_KEY` (**server-only** — never prefix with `VITE_`)
+3. Deploy. [`vercel.json`](./vercel.json) configures SPA routing and security headers; `/api/screenshots` runs as a Vercel serverless function.
 
-Do not expose `SUPABASE_SERVICE_ROLE_KEY` in client code, `VITE_` variables, source control, or browser responses. The upload endpoint uses it only after verifying the user's token. Direct client uploads are not permitted by the Storage policies.
+## Local Development & Python Scraper
 
-For local UI development, `npm run dev` serves Vite. The screenshot endpoint is a Vercel function; use `vercel dev` with the server environment variables configured to test screenshot upload locally.
-
-## Move existing Firebase data
-
-Firebase accounts and passwords cannot be transferred. Before switching deployments, sign in to the old Firebase version and download **Export data**. Then create/sign in to your Supabase account in the new version and choose **Import Firebase export**. The importer preserves record IDs, skips existing IDs, and can be retried after a partial import.
-
-The import confirmation warns that the export may contain private journal data and screenshot images. JPEGs included in the export are uploaded to your private Supabase bucket. Old Firebase screenshots without exported image bytes remain read-only metadata; their original Firebase objects are not modified or deleted. Imported screenshot analysis fields are cleared; screenshot analysis remains disabled.
-
-## Privacy and data model
-
-All records have a `user_id` enforced by Postgres row-level security against `auth.uid()`. Screenshot objects are private and stored under `{auth.uid()}/...`; Storage policies allow users to read/delete only their own objects. No service-role credential is sent to the browser.
-
-The relational tables are:
-
-- `performers`
-- `studios`
-- `scenes`
-- `sessions`
-- `ratings`
-- `screenshots`
-
-Structured columns and Postgres arrays keep the fields used by analytics queryable. Avoid storing body measurements, sensitive personal traits, or inferred attributes. The app does not create anatomical or body-measurement analytics. Keep exports private; they may include personal journal entries and screenshots.
-
-Scene categories are a controlled list (`vaginal`, `anal`, `double-penetration`, `oral`, `solo`, `threesome`, `gangbang`, `group-scene`, and `pregnancy-roleplay`). They describe the scene, not an individual performer. Cast-size analytics count only performers linked to a scene; they do not infer activity from cast size. Category values are checked by the database constraint.
-
-Screenshot files are accepted as JPEG only by the server endpoint, capped at 800 KiB, and stored in a private bucket. The browser converts supported image files to JPEG first. Images are fetched only when you choose to view or export them. No image is sent to an analysis provider.
-
-## Metadata workflow
-
-Scene search opens a Google query restricted to NaughtyBlog; performer search opens a query restricted to Babepedia. Search terms are sent to Google only when you click the link. Copy the page text into the form; supported labeled fields are parsed locally and remain editable before saving. Scene fields include title, studio, performer credits, release date, duration, tags, and categories. Paste `Categories:` with comma-separated values from the controlled list to preselect them. Performer fields include stage name, aliases, and public profile URL.
-
-Use source pages only when publicly accessible and respect their terms and access restrictions. Do not use alternate sources or wording to disguise content to bypass moderation.
-
-## Useful commands
-
+### Frontend
 ```bash
 npm install
 npm run dev
 npm run build
-npm run test:scraper
 ```
 
-`npm run test:rules` and the Firebase emulator files remain for the legacy Firebase configuration; they do not validate Supabase policies. Test cross-user access in a Supabase test project before production use. Never deploy schema changes to a production database without reviewing the migration and confirming the target project.
+### Python Babepedia Scraper & Local TF-IDF Bridge
+Requires only Python ≥ 3.10 standard library (zero pip packages needed):
+
+```bash
+# Run unit tests (27 tests, offline fixtures)
+python3 -m unittest discover -s backend/scraper/tests -t . -v
+
+# Scrape or look up from cache (JSON output)
+python3 -m backend.scraper.cli --name "Performer Name" --type female --cache backend/data/performers.json
+python3 -m backend.scraper.cli --url "https://www.babepedia.com/babe/Example_Name" --type female
+
+# Safe offline fallback (copied profile text / saved HTML / scene tags)
+python3 -m backend.scraper.cli --paste-file profile.txt --type female
+python3 -m backend.scraper.cli --scene-paste-file scene.txt
+
+# Start optional local bridge for the React Performer Editor (127.0.0.1:4175)
+python3 -m backend.scraper.api_server
+```
+
+Copy the bearer token printed by `api_server.py` into the Performer Editor's **Optional local Python scraper & search index bridge** panel to scrape, index pasted text, or search your local TF-IDF index directly from the UI.
+
+## Useful Commands
+
+```bash
+npm run dev            # Start Vite dev server
+npm run build          # Type-check & production build
+npm run test:scraper   # Run legacy Node local-importer tests
+python3 -m unittest discover -s backend/scraper/tests -t . -v
+```
+
+## Privacy & Security
+
+- Every Postgres table enforces `user_id = auth.uid()` via RLS.
+- Never place `SUPABASE_SERVICE_ROLE_KEY` in `VITE_*` variables or browser code.
+- The scraper never downloads adult images/videos, never fabricates missing data, and never bypasses `robots.txt`, authentication, CAPTCHAs, or rate limits.
+- Legacy Firebase files (`firebase.json`, `firestore.rules`, `functions/`, `afterlog-copilot-kit/`) remain in the repo for reference only and are not used by the active Supabase + Vercel app.
