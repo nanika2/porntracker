@@ -190,7 +190,21 @@ export async function updatePerformerManual(
     missingFields: computeMissingFields(draft),
     updatedAt: now,
   };
-  await updateItem("performers", id, payload);
+  try {
+    await updateItem("performers", id, payload);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (/column .* does not exist|schema cache/i.test(msg)) {
+      await updateItem("performers", id, {
+        name: draft.name,
+        aliases: normalizedAliases,
+        profileUrl: draft.profileUrl,
+        notes: draft.notes,
+      });
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function removePerformerAndRefs(id: string): Promise<void> {
@@ -223,19 +237,93 @@ export async function removeSceneAndRefs(id: string): Promise<void> {
   await removeItem("scenes", id);
 }
 
+export async function createStudioIfMissing(name: string, website = ""): Promise<Studio> {
+  const cleanedName = name.trim().slice(0, 180);
+  if (!cleanedName) throw new Error("Studio name is required.");
+  const existing = await listStudios();
+  const matched = existing.find(s => s.name.trim().toLowerCase() === cleanedName.toLowerCase());
+  if (matched) return matched;
+  const created = await createItem("studios", { name: cleanedName, website: website.trim().slice(0, 2048) });
+  return { id: created.id, name: cleanedName, website: website.trim().slice(0, 2048), createdAt: new Date().toISOString() };
+}
+
 export async function createSceneWithImportedMetadata(
   scene: Omit<Scene, "id" | "createdAt">,
   metadata: ImportedSceneMetadata | null
 ) {
-  if (!metadata) return createItem("scenes", scene);
+  if (!metadata || (!metadata.studio?.name && !metadata.performers.length)) {
+    try {
+      return await createItem("scenes", scene);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (/director|schema cache|column .* does not exist/i.test(msg)) {
+        const { director: _ignored, ...baseScene } = scene;
+        void _ignored;
+        return createItem("scenes", baseScene);
+      }
+      throw err;
+    }
+  }
 
   const { data, error } = await requireSupabase().rpc("create_scene_with_metadata", {
     p_scene: scene,
     p_metadata: metadata
   });
+  if (!error && typeof data === "string") return { id: data };
+
+  // Fallback if the latest RPC migration hasn't been executed in Supabase yet
+  if (error && /create_scene_with_metadata|function .* does not exist|column .* does not exist|schema cache|404/i.test(error.message || "")) {
+    let resolvedStudioId = scene.studioId || "";
+    if (!resolvedStudioId && metadata.studio?.name) {
+      const studio = await createStudioIfMissing(metadata.studio.name, metadata.studio.website);
+      resolvedStudioId = studio.id;
+    }
+    const existingPerformers = await listPerformers();
+    const performerIds = new Set(scene.performerIds || []);
+    for (const person of metadata.performers) {
+      const pName = person.name.trim();
+      if (!pName) continue;
+      const pKey = normalizeMatchKey(pName);
+      const match = existingPerformers.find(ex => {
+        const exKey = ex.canonicalNameKey || normalizeMatchKey(ex.name);
+        const exAliases = ex.aliasKeys || normalizeAliasKeys(ex.aliases, ex.name);
+        return exKey === pKey || exAliases.includes(pKey);
+      });
+      if (match) {
+        performerIds.add(match.id);
+      } else {
+        const created = await upsertPerformerByAlias({
+          name: pName,
+          aliases: normalizeAliases(person.aliases || "", pName),
+          profileUrl: person.profileUrl || "",
+          notes: "",
+          performerType: person.performerType || "unknown",
+          heightCm: null, heightRaw: null, weightKg: null, weightRaw: null,
+          measurementsRaw: null, bustCm: null, waistCm: null, hipsCm: null,
+          cupBand: null, cupSize: null, cupRaw: null, breastType: null, breastSizeCategory: null,
+          hairColor: null, eyeColor: null, nationality: null, ethnicity: null,
+          penisLengthCm: null, penisLengthRaw: null, tags: [], bioAttributes: {},
+          sourceName: "scene_import", fieldSources: {}, manualOverrides: {},
+          missingFields: [], aiSuggestions: [], scrapeStatus: "partial", scrapeError: null, lastScrapedAt: new Date().toISOString()
+        });
+        performerIds.add(created.id);
+      }
+    }
+    const finalScene = { ...scene, studioId: resolvedStudioId, performerIds: [...performerIds] };
+    try {
+      return await createItem("scenes", finalScene);
+    } catch (innerErr) {
+      const msg = innerErr instanceof Error ? innerErr.message : "";
+      if (/director|schema cache|column .* does not exist/i.test(msg)) {
+        const { director: _ignored, ...baseScene } = finalScene;
+        void _ignored;
+        return createItem("scenes", baseScene);
+      }
+      throw innerErr;
+    }
+  }
   if (error) throw error;
-  if (typeof data !== "string") throw new Error("Supabase returned an invalid scene ID.");
-  return { id: data };
+  throw new Error("Supabase returned an invalid scene ID.");
 }
 
 async function canvasJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
@@ -439,7 +527,7 @@ const importFields: Record<Exclude<TableName, "screenshots">, readonly string[]>
     "missingFields", "aiSuggestions", "scrapeStatus", "scrapeError", "lastScrapedAt"
   ],
   studios: ["name", "website", "createdAt"],
-  scenes: ["title", "sourceUrl", "releaseDate", "durationSeconds", "studioId", "performerIds", "contentCategories", "genreTags", "notes", "createdAt"],
+  scenes: ["title", "sourceUrl", "releaseDate", "durationSeconds", "studioId", "director", "performerIds", "contentCategories", "genreTags", "notes", "createdAt"],
   sessions: ["sceneId", "viewedAt", "durationMinutes", "masturbated", "ejaculated", "satisfaction", "intentionality", "notes"],
   ratings: ["sceneId", "overall", "performance", "production", "notes", "createdAt"]
 };

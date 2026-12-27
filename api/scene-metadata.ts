@@ -16,12 +16,13 @@ class RequestError extends Error {
   }
 }
 
-type ImportedPerformer = { name: string; aliases: string; profileUrl: string };
+type ImportedPerformer = { name: string; aliases: string; profileUrl: string; performerType?: "female" | "male" | "other" | "unknown" };
 type ImportedStudio = { name: string; website: string };
 type ImportedSceneMetadata = {
   title: string;
   releaseDate: string;
   durationSeconds: number | null;
+  director: string;
   studio: ImportedStudio | null;
   performers: ImportedPerformer[];
   tags: string[];
@@ -208,6 +209,56 @@ function safeLink(raw: unknown, baseUrl: string): string {
   }
 }
 
+function inferHintFromUrl(pageUrl: string): { title: string; studio: ImportedStudio | null } {
+  try {
+    const u = new URL(pageUrl);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const knownStudios: Record<string, string> = {
+      "deeper.com": "Deeper",
+      "vixen.com": "Vixen",
+      "blacked.com": "Blacked",
+      "blackedraw.com": "Blacked Raw",
+      "tushy.com": "Tushy",
+      "tushyraw.com": "Tushy Raw",
+      "slayed.com": "Slayed",
+      "milfy.com": "Milfy",
+      "wifey.com": "Wifey",
+      "brazzers.com": "Brazzers",
+      "naughtyamerica.com": "Naughty America",
+      "realitykings.com": "Reality Kings",
+      "bangbros.com": "BangBros",
+      "teamskeet.com": "TeamSkeet",
+      "girlsway.com": "Girlsway",
+      "julesjordan.com": "Jules Jordan",
+      "adulttime.com": "Adult Time",
+      "mofos.com": "Mofos",
+      "evilangel.com": "Evil Angel",
+    };
+    const studioName = knownStudios[host] || "";
+    const segments = u.pathname.split("/").filter(Boolean);
+    const lastSeg = segments[segments.length - 1] || "";
+    const cleanSlug = lastSeg
+      .replace(/\.(html?|php|aspx)$/i, "")
+      .replace(/[-_]+/g, " ")
+      .replace(/\b\w/g, c => c.toUpperCase())
+      .trim();
+    const title = cleanSlug.length >= 2 && !/^\d+$/.test(cleanSlug) ? cleanSlug : "";
+    return {
+      title,
+      studio: studioName ? { name: studioName, website: u.origin } : null,
+    };
+  } catch {
+    return { title: "", studio: null };
+  }
+}
+
+function genderToType(raw: unknown): "female" | "male" | "other" | "unknown" {
+  const s = textValue(raw).toLowerCase();
+  if (s === "male" || s === "m" || s.endsWith("/male")) return "male";
+  if (s === "female" || s === "f" || s.endsWith("/female")) return "female";
+  return "unknown";
+}
+
 function extractSceneMetadata(html: string, pageUrl: string): ImportedSceneMetadata {
   const meta = new Map<string, string>();
   for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
@@ -228,34 +279,61 @@ function extractSceneMetadata(html: string, pageUrl: string): ImportedSceneMetad
       // Ignore invalid JSON-LD blocks
     }
   }
+  // Also scan Next.js __NEXT_DATA__ JSON for sites like Deeper/Vixen/Tushy/Blacked
+  const nextDataMatch = html.match(/<script\b[^>]*id\s*=\s*["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script\s*>/i);
+  if (nextDataMatch?.[1]) {
+    try {
+      collectObjects(JSON.parse(nextDataMatch[1]), objects);
+    } catch {
+      // Ignore invalid __NEXT_DATA__
+    }
+  }
 
   const video = objects.find(obj => {
     const t = obj["@type"];
     const list = Array.isArray(t) ? t : [t];
     return list.some(item => typeof item === "string" && ["VideoObject", "Movie", "CreativeWork"].includes(item));
   });
-  const structured = video || objects[0] || {};
+  const nextVideo = objects.find(obj =>
+    typeof obj.title === "string" && (Array.isArray(obj.models) || Array.isArray(obj.modelsSlugged) || typeof obj.releaseDate === "string")
+  );
+  const structured = video || nextVideo || objects[0] || {};
+  const urlHint = inferHintFromUrl(pageUrl);
 
-  const title = cleanText(
-    textValue(structured.name) || meta.get("og:title") || meta.get("twitter:title") || titleTag,
+  const rawTitle = cleanText(
+    textValue(structured.name)
+      || textValue(structured.title)
+      || meta.get("og:title")
+      || meta.get("twitter:title")
+      || titleTag
+      || urlHint.title,
     300
   );
+  const title = rawTitle.replace(/\s*[-|–—]\s*(?:Deeper|Vixen|Blacked(?:\s*Raw)?|Tushy(?:\s*Raw)?|Slayed|NaughtyBlog|Data18|SxyPrn).*$/i, "").trim() || rawTitle;
+
   const releaseDate = parseDate(
     textValue(structured.uploadDate)
       || textValue(structured.datePublished)
+      || textValue(structured.releaseDate)
       || meta.get("video:release_date")
       || meta.get("article:published_time")
       || ""
   );
-  const durationSeconds = parseDuration(structured.duration ?? meta.get("video:duration"));
+  const durationSeconds = parseDuration(
+    structured.duration ?? structured.runLength ?? meta.get("video:duration")
+  );
 
-  const studioObj = structured.productionCompany ?? structured.publisher;
-  const studioName = cleanText(textValue(studioObj) || meta.get("og:site_name") || "", 180);
+  const rawDirector = structured.director ?? structured.directors;
+  const directorMatch = html.match(/Director\s*[:\-–]\s*(?:<[^>]+>\s*)*([A-Za-z][A-Za-z .'-]{1,80})/i);
+  const director = cleanText(textValue(rawDirector) || directorMatch?.[1] || "", 180);
+
+  const studioObj = structured.productionCompany ?? structured.publisher ?? structured.site;
+  const studioName = cleanText(textValue(studioObj) || meta.get("og:site_name") || urlHint.studio?.name || "", 180);
   const studio: ImportedStudio | null = studioName
-    ? { name: studioName, website: isObject(studioObj) ? safeLink(studioObj.url, pageUrl) : new URL(pageUrl).origin }
-    : null;
+    ? { name: studioName, website: isObject(studioObj) ? safeLink(studioObj.url, pageUrl) || new URL(pageUrl).origin : new URL(pageUrl).origin }
+    : urlHint.studio;
 
-  const rawActors = structured.actor ?? structured.performer;
+  const rawActors = structured.actor ?? structured.performer ?? structured.models ?? structured.modelsSlugged;
   const actorList = Array.isArray(rawActors) ? rawActors : rawActors ? [rawActors] : [];
   const performersMap = new Map<string, ImportedPerformer>();
   for (const item of actorList) {
@@ -267,16 +345,18 @@ function extractSceneMetadata(html: string, pageUrl: string): ImportedSceneMetad
       const aliases = Array.isArray(altRaw)
         ? altRaw.map(a => cleanText(a, 80)).filter(Boolean).join(", ")
         : cleanText(altRaw, 200);
+      const performerType = isObject(item) ? genderToType(item.gender ?? item.sex) : "unknown";
       performersMap.set(key, {
         name,
         aliases,
         profileUrl: isObject(item) ? safeLink(item.url, pageUrl) : "",
+        performerType,
       });
     }
     if (performersMap.size >= 40) break;
   }
 
-  const rawTags = structured.genre ?? structured.keywords ?? meta.get("keywords") ?? "";
+  const rawTags = structured.genre ?? structured.keywords ?? structured.categories ?? structured.tags ?? meta.get("keywords") ?? "";
   const tagItems = Array.isArray(rawTags) ? rawTags.map(textValue) : textValue(rawTags).split(",");
   const tags = [...new Set(tagItems.map(t => cleanText(t, 60)).filter(Boolean))].slice(0, 30);
 
@@ -284,6 +364,7 @@ function extractSceneMetadata(html: string, pageUrl: string): ImportedSceneMetad
     title,
     releaseDate,
     durationSeconds,
+    director,
     studio,
     performers: [...performersMap.values()],
     tags,

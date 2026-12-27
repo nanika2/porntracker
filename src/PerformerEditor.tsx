@@ -11,6 +11,7 @@ import {
 } from "./performerUtils";
 import { PERFORMER_IMAGE_SLOTS, type ImageRating, type Performer, type PerformerDraft, type PerformerImageSlot, type PerformerType, type Screenshot } from "./types";
 import { deleteScreenshot, uploadScreenshot } from "./services";
+import PrivateImage, { invalidatePrivateImageCache } from "./PrivateImage";
 
 type Props = {
   existingPerformers: Performer[];
@@ -383,23 +384,39 @@ export default function PerformerEditor({
           </div>
 
           {isMale ? (
-            <div className="two-col">
-              <label>
-                Published length (cm)
-                <input
-                  type="number"
-                  step="0.1"
-                  min="5"
-                  max="40"
-                  value={draft.penisLengthCm ?? ""}
-                  onChange={e => setDraft({ ...draft, penisLengthCm: nullableNumber(e.target.value) })}
-                />
-              </label>
-              <label>
-                Published length (raw text)
-                <input value={draft.penisLengthRaw || ""} onChange={e => setDraft({ ...draft, penisLengthRaw: nullableText(e.target.value) })} placeholder='e.g. 7.5 in' />
-              </label>
-            </div>
+              <div className="two-col">
+                <label>
+                  Published length (cm)
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="5"
+                    max="40"
+                    value={draft.penisLengthCm ?? ""}
+                    onChange={e => {
+                      const cm = nullableNumber(e.target.value);
+                      setDraft({
+                        ...draft,
+                        penisLengthCm: cm,
+                        penisLengthRaw: cm !== null ? `${(cm / 2.54).toFixed(1)} in (${cm} cm)` : null,
+                      });
+                    }}
+                  />
+                </label>
+                <label>
+                  Published length (in / raw text)
+                  <input
+                    value={draft.penisLengthRaw || ""}
+                    onChange={e => {
+                      const raw = nullableText(e.target.value);
+                      const inMatch = raw?.match(/(\d+(?:\.\d+)?)\s*(?:in|"|inch)/i);
+                      const parsedCm = inMatch ? Math.round(Number(inMatch[1]) * 2.54 * 10) / 10 : draft.penisLengthCm;
+                      setDraft({ ...draft, penisLengthRaw: raw, penisLengthCm: parsedCm && parsedCm >= 5 && parsedCm <= 40 ? parsedCm : draft.penisLengthCm });
+                    }}
+                    placeholder='e.g. 7.5 in'
+                  />
+                </label>
+              </div>
           ) : (
             <>
               <div className="two-col">
@@ -556,13 +573,18 @@ export default function PerformerEditor({
                   );
                   const slotLabel = slot.replace(/_/g, " ");
                   return (
-                    <div className="entity-card" key={`${imageRating}-${slot}`}>
-                      <div className="entity-content">
+                    <div className="slot-upload-card" key={`${imageRating}-${slot}`}>
+                      <div className="slot-preview-box">
+                        {existingImg
+                          ? <PrivateImage screenshot={existingImg} alt={slotLabel} fit="contain" />
+                          : <span className="helper" style={{ margin: 0 }}>Empty</span>}
+                      </div>
+                      <div className="slot-upload-meta">
                         <strong style={{ textTransform: "capitalize" }}>{slotLabel}</strong>
-                        <small>{existingImg ? `${(existingImg.imageRating || "sfw").toUpperCase()} · uploaded` : "No image"}</small>
+                        <small>{existingImg ? `${(existingImg.imageRating || "sfw").toUpperCase()}${existingImg.starRating ? ` · ★${existingImg.starRating}` : ""}` : "No image"}</small>
                       </div>
                       <div className="check-row">
-                        <label className="secondary" style={{ cursor: "pointer", padding: "4px 8px", borderRadius: 6 }}>
+                        <label className="secondary" style={{ cursor: "pointer", padding: "5px 9px", borderRadius: 7 }}>
                           {existingImg ? "Replace" : "Upload"}
                           <input
                             type="file"
@@ -576,14 +598,17 @@ export default function PerformerEditor({
                                 setBusy(true);
                                 setErr("");
                                 try {
-                                  if (existingImg) await deleteScreenshot(existingImg);
+                                  if (existingImg) {
+                                    invalidatePrivateImageCache(`${existingImg.id}:${existingImg.storagePath || ""}`);
+                                    await deleteScreenshot(existingImg);
+                                  }
                                   await uploadScreenshot(file, "", {
                                     performerId: editingPerformer.id,
                                     imageRating,
                                     imageSlot: slot,
                                   });
                                   if (onMediaChange) await onMediaChange();
-                                  setNotice(`Uploaded ${imageRating.toUpperCase()} ${slot} image.`);
+                                  setNotice(`Uploaded ${imageRating.toUpperCase()} ${slotLabel} image.`);
                                 } catch (error) {
                                   setErr(error instanceof Error ? error.message : "Upload failed.");
                                 } finally {
@@ -601,6 +626,7 @@ export default function PerformerEditor({
                               void (async () => {
                                 setBusy(true);
                                 try {
+                                  invalidatePrivateImageCache(`${existingImg.id}:${existingImg.storagePath || ""}`);
                                   await deleteScreenshot(existingImg);
                                   if (onMediaChange) await onMediaChange();
                                 } finally {

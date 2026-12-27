@@ -118,7 +118,7 @@ export const SCENE_CONTENT_CATEGORIES = [
   "pregnancy-roleplay"
 ] as const;
 export type SceneContentCategory = typeof SCENE_CONTENT_CATEGORIES[number];
-export type ImportedPerformer = { name: string; aliases: string; profileUrl: string };
+export type ImportedPerformer = { name: string; aliases: string; profileUrl: string; performerType?: PerformerType };
 export type ImportedStudio = { name: string; website: string };
 export type ImportedPerformerMetadata = {
   name: string;
@@ -134,6 +134,7 @@ export type ImportedSceneMetadata = {
   title: string;
   releaseDate: string;
   durationSeconds: number | null;
+  director?: string;
   studio: ImportedStudio | null;
   performers: ImportedPerformer[];
   tags: string[];
