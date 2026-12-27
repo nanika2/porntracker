@@ -787,6 +787,42 @@ function AddModal({
   const [sceneSearchQuery, setSceneSearchQuery] = useState("");
   const [scenePasteText, setScenePasteText] = useState("");
   const [performerPasteText, setPerformerPasteText] = useState("");
+  const [fetchingSceneUrl, setFetchingSceneUrl] = useState(false);
+
+  async function fetchSceneFromUrl(targetUrl = scene.sourceUrl) {
+    const trimmed = targetUrl.trim();
+    if (!trimmed) {
+      setImportError("Paste a public scene URL first.");
+      return;
+    }
+    setFetchingSceneUrl(true);
+    setImportError("");
+    setPasteMessage("");
+    try {
+      const { data: sessionData, error: sessionErr } = await requireSupabase().auth.getSession();
+      if (sessionErr) throw sessionErr;
+      const token = sessionData.session?.access_token;
+      if (!token) throw new Error("Sign in before fetching scene metadata.");
+      const response = await fetch("/api/scene-metadata", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ url: trimmed }),
+      });
+      const payload = (await response.json()) as ImportedSceneMetadata & { error?: string };
+      if (!response.ok) {
+        throw new Error(payload.error || `Could not fetch metadata (HTTP ${response.status}).`);
+      }
+      applyImportedMetadata(payload, trimmed);
+      setPasteMessage("Fetched metadata from URL. Review the fields before saving.");
+    } catch (e) {
+      setImportError(message(e));
+    } finally {
+      setFetchingSceneUrl(false);
+    }
+  }
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setErr("");
     try {
@@ -906,7 +942,24 @@ function AddModal({
           ? `Performers: ${importedMetadata.performers.map(person => person.name).join(", ")}. Missing directory entries will be added when you save.`
           : "Review the imported fields before saving."}
       </p>}
-      <label>Source URL<input type="url" value={scene.sourceUrl} onChange={e => setS("sourceUrl", e.target.value)} placeholder="https://..."/></label>
+      <label>Source URL
+        <div className="import-row">
+          <input
+            type="url"
+            value={scene.sourceUrl}
+            onChange={e => setS("sourceUrl", e.target.value)}
+            placeholder="https://www.deeper.com/videos/..."
+          />
+          <button
+            type="button"
+            className="secondary"
+            disabled={!scene.sourceUrl.trim() || fetchingSceneUrl}
+            onClick={() => void fetchSceneFromUrl()}
+          >
+            {fetchingSceneUrl ? "Fetching…" : "Fetch details"}
+          </button>
+        </div>
+      </label>
       <label>Scene title<input value={scene.title} onChange={e => setS("title",e.target.value)} required/></label>
       <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label></div>
       <label>Performers<select multiple size={4} value={scene.performerIds} onChange={e => setS("performerIds",Array.from(e.target.selectedOptions).map(o => o.value))}>{performers.map((p: Performer) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><small>Use Cmd/Ctrl to select existing performers. Detected names are added on save.</small></label>
