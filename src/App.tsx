@@ -919,29 +919,6 @@ function AddModal({
   }
   return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="modal"><div className="modal-head"><div><div className="eyebrow">ADD TO YOUR ARCHIVE</div><h2>New record</h2></div><button className="icon-btn" onClick={onClose}><X/></button></div><div className="type-tabs">{[["scene","Scene"],["performer","Performer"],["studio","Studio"],["session","Journal entry"]].map(([v,l]) => <button key={v} className={type === v ? "type-tab selected" : "type-tab"} onClick={() => setType(v)}>{l}</button>)}</div><form onSubmit={submit} className="modal-form">
     {type === "scene" && <>
-      <label>Search NaughtyBlog
-        <div className="import-row">
-          <input value={sceneSearchQuery} onChange={e => setSceneSearchQuery(e.target.value)} placeholder="Scene title or performer"/>
-          <button type="button" className="secondary" disabled={!sceneSearchQuery.trim()} onClick={() => window.open(
-            siteSearchUrl("naughtyblog.st", sceneSearchQuery), "_blank", "noopener,noreferrer"
-          )}>Search</button>
-        </div>
-      </label>
-      <p className="helper">Search opens Google with a NaughtyBlog-only query; Google receives your search terms only when you click Search. Copy the page details and paste them below. The pasted text is parsed in this browser.</p>
-      <label>Paste scene details<textarea value={scenePasteText} onChange={e => {
-        setScenePasteText(e.target.value);
-        setImportError("");
-        setPasteMessage("");
-      }} placeholder={"Title: ...\nStudio: ...\nPerformers: ...\nRelease date: ...\nDuration: ...\nTags: ...\nCategories: vaginal, anal, threesome"} maxLength={50000}/></label>
-      <button type="button" className="secondary" onClick={parseScenePaste}>Fill fields from pasted text</button>
-      {importError && <p className="error-text">{importError}</p>}
-      {pasteMessage && <p className="helper">{pasteMessage}</p>}
-      {importedMetadata && <p className="helper">
-        {importedMetadata.studio ? `Studio: ${importedMetadata.studio.name}. ` : ""}
-        {importedMetadata.performers.length
-          ? `Performers: ${importedMetadata.performers.map(person => person.name).join(", ")}. Missing directory entries will be added when you save.`
-          : "Review the imported fields before saving."}
-      </p>}
       <label>Source URL
         <div className="import-row">
           <input
@@ -960,6 +937,31 @@ function AddModal({
           </button>
         </div>
       </label>
+      <details className="rate-details">
+        <summary>Or search NaughtyBlog / paste scene text</summary>
+        <label>Search NaughtyBlog
+          <div className="import-row">
+            <input value={sceneSearchQuery} onChange={e => setSceneSearchQuery(e.target.value)} placeholder="Scene title or performer"/>
+            <button type="button" className="secondary" disabled={!sceneSearchQuery.trim()} onClick={() => window.open(
+              siteSearchUrl("naughtyblog.st", sceneSearchQuery), "_blank", "noopener,noreferrer"
+            )}>Search</button>
+          </div>
+        </label>
+        <label>Paste scene details<textarea value={scenePasteText} onChange={e => {
+          setScenePasteText(e.target.value);
+          setImportError("");
+          setPasteMessage("");
+        }} placeholder={"Title: ...\nStudio: ...\nPerformers: ...\nRelease date: ...\nDuration: ...\nTags: ...\nCategories: vaginal, anal, threesome"} maxLength={50000}/></label>
+        <button type="button" className="secondary" onClick={parseScenePaste}>Fill fields from pasted text</button>
+      </details>
+      {importError && <p className="error-text">{importError}</p>}
+      {pasteMessage && <p className="helper">{pasteMessage}</p>}
+      {importedMetadata && <p className="helper">
+        {importedMetadata.studio ? `Studio: ${importedMetadata.studio.name}. ` : ""}
+        {importedMetadata.performers.length
+          ? `Performers: ${importedMetadata.performers.map(person => person.name).join(", ")}. Missing directory entries will be added when you save.`
+          : "Review the imported fields before saving."}
+      </p>}
       <label>Scene title<input value={scene.title} onChange={e => setS("title",e.target.value)} required/></label>
       <div className="two-col"><label>Studio<select value={scene.studioId} onChange={e => setS("studioId",e.target.value)}><option value="">Auto / none</option>{studios.map((s: Studio) => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label><label>Release date<input type="date" value={scene.releaseDate} onChange={e => setS("releaseDate",e.target.value)}/></label></div>
       <label>Performers<select multiple size={4} value={scene.performerIds} onChange={e => setS("performerIds",Array.from(e.target.selectedOptions).map(o => o.value))}>{performers.map((p: Performer) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><small>Use Cmd/Ctrl to select existing performers. Detected names are added on save.</small></label>
