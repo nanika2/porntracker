@@ -104,7 +104,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
     const imageRating = ratingHeader === "nude" ? "nude" : "sfw";
 
     const slotHeader = request.headers["x-afterlog-image-slot"];
-    const allowedSlots = new Set(["", "face", "tits", "ass", "pussy", "asshole"]);
+    const allowedSlots = new Set(["", "full_body", "face", "tits", "ass", "pussy", "asshole"]);
     const imageSlot = typeof slotHeader === "string" && allowedSlots.has(slotHeader) ? slotHeader : "";
 
     const image = await readImage(request);

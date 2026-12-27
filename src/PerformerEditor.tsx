@@ -481,25 +481,26 @@ export default function PerformerEditor({
 
           {editingPerformer && !isMale && (
             <details className="rate-details">
-              <summary>Private cropped images (SFW / Nude · Face, Tits, Ass, Pussy, Asshole)</summary>
+              <summary>Private images (SFW: Full body · Nude: Full body + Face, Tits, Ass, Pussy, Asshole)</summary>
               <div className="check-row" style={{ marginTop: 8 }}>
                 <label>
                   Visibility:
                   <select value={imageRating} onChange={e => setImageRating(e.target.value as ImageRating)}>
-                    <option value="sfw">SFW</option>
-                    <option value="nude">Nude</option>
+                    <option value="sfw">SFW (Full body)</option>
+                    <option value="nude">Nude (Full body + body parts)</option>
                   </select>
                 </label>
               </div>
               <div className="entity-grid" style={{ marginTop: 8 }}>
-                {PERFORMER_IMAGE_SLOTS.map((slot: PerformerImageSlot) => {
+                {(imageRating === "sfw" ? (["full_body"] as const) : PERFORMER_IMAGE_SLOTS).map((slot: PerformerImageSlot) => {
                   const existingImg = screenshots.find(
-                    im => im.performerId === editingPerformer.id && im.imageSlot === slot
+                    im => im.performerId === editingPerformer.id && im.imageSlot === slot && (im.imageRating || "sfw") === imageRating
                   );
+                  const slotLabel = slot.replace(/_/g, " ");
                   return (
-                    <div className="entity-card" key={slot}>
+                    <div className="entity-card" key={`${imageRating}-${slot}`}>
                       <div className="entity-content">
-                        <strong style={{ textTransform: "capitalize" }}>{slot}</strong>
+                        <strong style={{ textTransform: "capitalize" }}>{slotLabel}</strong>
                         <small>{existingImg ? `${(existingImg.imageRating || "sfw").toUpperCase()} · uploaded` : "No image"}</small>
                       </div>
                       <div className="check-row">

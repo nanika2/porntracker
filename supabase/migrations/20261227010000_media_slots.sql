@@ -14,4 +14,4 @@ alter table public.screenshots
   add constraint screenshots_image_rating_valid
     check (image_rating in ('sfw', 'nude')),
   add constraint screenshots_image_slot_valid
-    check (image_slot in ('', 'face', 'tits', 'ass', 'pussy', 'asshole'));
+    check (image_slot in ('', 'full_body', 'face', 'tits', 'ass', 'pussy', 'asshole'));

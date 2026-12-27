@@ -148,8 +148,9 @@ export type Rating = {
   production: number | null; notes: string; createdAt: string;
 };
 export type ImageRating = "sfw" | "nude";
-export type PerformerImageSlot = "face" | "tits" | "ass" | "pussy" | "asshole";
+export type PerformerImageSlot = "full_body" | "face" | "tits" | "ass" | "pussy" | "asshole";
 export const PERFORMER_IMAGE_SLOTS: readonly PerformerImageSlot[] = [
+  "full_body",
   "face",
   "tits",
   "ass",
